@@ -16,22 +16,33 @@
     <div class="home-body">
       <button id="openBtn" class="big primary">Open PDF</button>
       <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
-      <button id="sigSetupBtn" class="big">My signature</button>
-      <div id="sigPreviewWrap" class="sig-preview-wrap" hidden>
-        <p class="muted">Saved signature</p>
-        <img id="sigPreview" alt="Saved signature">
-      </div>
+      <button id="sigListBtn" class="big">My signatures</button>
+      <div id="homeSigs" class="sig-list"></div>
       <p class="muted small">Tip: install this app (Chrome menu → Install app), then share any PDF to "Quick Sign".</p>
     </div>
   </section>
 
-  <!-- Signature setup -->
+  <!-- Saved signatures -->
+  <section id="sigList" class="screen" hidden>
+    <header class="bar">
+      <button id="listBack" class="ghost">‹ Back</button>
+      <h1>My signatures</h1>
+      <span></span>
+    </header>
+    <div class="home-body">
+      <div id="sigItems" class="sig-list"></div>
+      <button id="addSigBtn" class="big primary">+ Add signature</button>
+    </div>
+  </section>
+
+  <!-- Draw a signature -->
   <section id="sigScreen" class="screen" hidden>
     <header class="bar">
       <button id="sigBack" class="ghost">‹ Back</button>
-      <h1>My signature</h1>
+      <h1 id="padTitle">New signature</h1>
       <span></span>
     </header>
+    <div class="name-wrap"><input id="sigName" type="text" placeholder="Name (e.g. Michael, Remi, Initials)" autocomplete="off"></div>
     <p class="muted center">Sign with your finger in the box</p>
     <div class="pad-wrap"><canvas id="pad"></canvas></div>
     <div class="row">
@@ -58,6 +69,18 @@
       <button id="expJpg" class="primary">🖼<span>JPEG</span></button>
     </nav>
   </section>
+
+  <!-- Pick which signature to place -->
+  <div id="picker" class="sheet" hidden>
+    <div class="sheet-card">
+      <p>Choose a signature</p>
+      <div id="pickerList" class="sig-list"></div>
+      <div class="col">
+        <button id="pickerNew">+ New signature</button>
+        <button id="pickerClose" class="ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Export result -->
   <div id="sheet" class="sheet" hidden>

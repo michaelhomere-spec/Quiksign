@@ -6,7 +6,7 @@ It's an installable web app (PWA). No server, no account: everything runs on the
 
 ## Features
 - **Share to app**: shows up in the Android Share menu for PDFs once installed
-- **Saved signature**: draw it once (or upload a photo of it; the paper background is removed)
+- **Saved signatures**: keep several (e.g. Michael, Remi, Initials). Redraw, rename or delete any of them. Upload a photo instead of drawing and the paper background is removed
 - **Sign / Text / Date**: drag to move, blue handle to resize, red × to delete, ✎ or tap again to edit text
 - **Export PDF**: keeps the original PDF (sharp text) and adds your signature and text
 - **Export JPEG**: one image per page
@@ -29,4 +29,4 @@ GitHub Pages: Settings → Pages → Source: *Deploy from a branch* → `main` /
 
 ## Notes
 - Added text uses Helvetica, so it only supports Latin characters in the PDF export.
-- Clearing Chrome's site data for this app deletes the saved signature. Draw it again on the "My signature" screen.
+- Clearing Chrome's site data for this app deletes the saved signatures. Draw them again under "My signatures".

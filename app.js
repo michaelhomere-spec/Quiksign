@@ -27,26 +27,71 @@
     clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
   };
   const busy = (msg) => { $('busyMsg').textContent = msg || 'Working…'; $('busy').hidden = !msg; };
-  const getSig = () => { try { return localStorage.getItem(SIG_KEY); } catch (e) { return null; } };
-  const setSig = (v) => { try { localStorage.setItem(SIG_KEY, v); return true; } catch (e) { return false; } };
+  // Saved signatures live only in this phone's browser storage: [{ id, name, src }]
+  const SIGS_KEY = 'qs.signatures';
+  function getSigs() {
+    try {
+      const raw = localStorage.getItem(SIGS_KEY);
+      if (raw) return JSON.parse(raw);
+      const old = localStorage.getItem(SIG_KEY); // from the first version (one signature)
+      if (old) {
+        const list = [{ id: 's' + Date.now(), name: 'My signature', src: old }];
+        localStorage.setItem(SIGS_KEY, JSON.stringify(list));
+        localStorage.removeItem(SIG_KEY);
+        return list;
+      }
+    } catch (e) { /* storage unavailable */ }
+    return [];
+  }
+  const saveSigs = (list) => { try { localStorage.setItem(SIGS_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } };
   const baseName = () => fileName.replace(/\.pdf$/i, '') || 'document';
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
   const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`; };
 
-  function refreshSigPreview() {
-    const s = getSig();
-    $('sigPreviewWrap').hidden = !s;
-    if (s) $('sigPreview').src = s;
+  function sigCard(s, withActions) {
+    const card = document.createElement(withActions ? 'div' : 'button');
+    card.className = 'sig-card';
+    const n = document.createElement('div'); n.className = 'name'; n.textContent = s.name;
+    const im = document.createElement('img'); im.src = s.src; im.alt = s.name;
+    card.append(n, im);
+    if (withActions) {
+      const acts = document.createElement('div'); acts.className = 'acts';
+      const mk = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; acts.append(b); };
+      mk('Redraw', () => openPad(s.id, 'sigList'));
+      mk('Rename', () => {
+        const t = prompt('Name:', s.name); if (!t || !t.trim()) return;
+        const list = getSigs(); const x = list.find((y) => y.id === s.id); if (x) { x.name = t.trim(); saveSigs(list); refreshSigLists(); }
+      });
+      mk('Delete', () => {
+        if (!confirm(`Delete "${s.name}"?`)) return;
+        saveSigs(getSigs().filter((y) => y.id !== s.id)); refreshSigLists();
+      }, 'danger');
+      card.append(acts);
+    }
+    return card;
+  }
+
+  function refreshSigLists() {
+    const sigs = getSigs();
+    const home = $('homeSigs'); home.innerHTML = '';
+    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => show('sigList'); home.append(c); });
+    const items = $('sigItems'); items.innerHTML = '';
+    if (!sigs.length) { const p = document.createElement('p'); p.className = 'muted center'; p.textContent = 'No signatures yet.'; items.append(p); }
+    sigs.forEach((s) => items.append(sigCard(s, true)));
+    $('sigListBtn').textContent = sigs.length ? `My signatures (${sigs.length})` : 'My signatures';
   }
 
   // ---------- home ----------
+  let editorScroll = 0;
   $('openBtn').onclick = () => $('fileInput').click();
   $('fileInput').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (f) openPdf(new Uint8Array(await f.arrayBuffer()), f.name);
   };
-  $('sigSetupBtn').onclick = () => { show('sigScreen'); setupPad(); };
+  $('sigListBtn').onclick = () => { refreshSigLists(); show('sigList'); };
+  $('listBack').onclick = () => { refreshSigLists(); show('home'); };
+  $('addSigBtn').onclick = () => openPad(null, 'sigList');
 
   // ---------- signature pad ----------
   const pad = $('pad');
@@ -68,8 +113,23 @@
   const endDraw = () => { drawing = false; };
   pad.addEventListener('pointerup', endDraw); pad.addEventListener('pointercancel', endDraw);
 
+  let padEditId = null, padReturn = 'sigList';
+  function openPad(editId, returnTo) {
+    padEditId = editId; padReturn = returnTo;
+    const s = editId ? getSigs().find((x) => x.id === editId) : null;
+    $('padTitle').textContent = s ? 'Redraw signature' : 'New signature';
+    $('sigName').value = s ? s.name : '';
+    if (returnTo === 'editor') editorScroll = window.scrollY;
+    show('sigScreen'); setupPad();
+  }
+  function leavePad() {
+    refreshSigLists();
+    show(padReturn);
+    if (padReturn === 'editor') window.scrollTo(0, editorScroll);
+  }
+
   $('padClear').onclick = setupPad;
-  $('sigBack').onclick = () => { show('home'); refreshSigPreview(); };
+  $('sigBack').onclick = leavePad;
   $('padUpload').onclick = () => $('sigFile').click();
   $('sigFile').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = '';
@@ -92,9 +152,19 @@
     if (!padDirty) { toast('Draw your signature first'); return; }
     const url = trimCanvas(pad);
     if (!url) { toast('Signature is empty'); return; }
-    if (!setSig(url)) { toast('Could not save on this device'); return; }
+    const list = getSigs();
+    let name = $('sigName').value.trim();
+    let saved;
+    if (padEditId && (saved = list.find((x) => x.id === padEditId))) {
+      saved.src = url; if (name) saved.name = name;
+    } else {
+      saved = { id: 's' + Date.now(), name: name || `Signature ${list.length + 1}`, src: url };
+      list.push(saved);
+    }
+    if (!saveSigs(list)) { toast('Could not save on this device'); return; }
     toast('Signature saved');
-    show('home'); refreshSigPreview();
+    leavePad();
+    if (padReturn === 'editor') placeSig(saved.src);
   };
 
   function trimCanvas(c) {
@@ -139,7 +209,6 @@
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
         pages.push({ el, layer, w: vp1.width, h: vp1.height, pdfPage: page });
       }
-      if (!getSig()) toast('Set up your signature from the home screen first', 3500);
     } catch (err) {
       console.error(err);
       toast('Could not open this PDF'); show('home');
@@ -179,9 +248,19 @@
     return { x: clamp(0.5 - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, Math.max(0, 1 - h)) };
   }
 
-  $('addSig').onclick = async () => {
-    const src = getSig();
-    if (!src) { toast('No signature saved yet'); show('sigScreen'); setupPad(); return; }
+  $('addSig').onclick = () => {
+    if (!pages.length) return;
+    const sigs = getSigs();
+    if (!sigs.length) { toast('Draw a signature first'); openPad(null, 'editor'); return; }
+    if (sigs.length === 1) { placeSig(sigs[0].src); return; }
+    const list = $('pickerList'); list.innerHTML = '';
+    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => { $('picker').hidden = true; placeSig(s.src); }; list.append(c); });
+    $('picker').hidden = false;
+  };
+  $('pickerClose').onclick = () => { $('picker').hidden = true; };
+  $('pickerNew').onclick = () => { $('picker').hidden = true; openPad(null, 'editor'); };
+
+  async function placeSig(src) {
     if (!pages.length) return;
     const img = await loadImg(src);
     const pi = visiblePageIndex(), pg = pages[pi];
@@ -313,7 +392,7 @@
   $('edBack').onclick = () => {
     if (items.length && !confirm('Close without exporting? Your changes will be lost.')) return;
     pdfBytes = null; pages = []; items = []; $('pages').innerHTML = '';
-    show('home'); refreshSigPreview();
+    show('home'); refreshSigLists();
   };
 
   // ---------- export PDF ----------
@@ -427,6 +506,6 @@
 
   // ---------- start ----------
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  refreshSigPreview();
+  refreshSigLists();
   loadShared();
 })();
