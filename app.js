@@ -92,7 +92,7 @@
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  const serial = (it) => ({ page: it.page, type: it.type, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs });
+  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs });
   let saveTimer = null;
   const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
   async function saveNow(extra) {
@@ -226,7 +226,7 @@
   // ---------- signature pad ----------
   const pad = $('pad');
   let padCtx = null, drawing = false, padDirty = false;
-  let padEditId = null, padReturn = 'sigList';
+  let padEditId = null, padReturn = 'sigList', padReplace = null;
 
   function setupPad() {
     const dpr = window.devicePixelRatio || 1;
@@ -244,8 +244,8 @@
   const endDraw = () => { drawing = false; };
   pad.addEventListener('pointerup', endDraw); pad.addEventListener('pointercancel', endDraw);
 
-  function openPad(editId, returnTo) {
-    padEditId = editId; padReturn = returnTo;
+  function openPad(editId, returnTo, replaceItem = null) {
+    padEditId = editId; padReturn = returnTo; padReplace = replaceItem;
     const s = editId ? getSigs().find((x) => x.id === editId) : null;
     $('padTitle').textContent = s ? 'Redraw signature' : 'New signature';
     $('sigName').value = s ? s.name : '';
@@ -285,12 +285,18 @@
     const list = getSigs();
     const name = $('sigName').value.trim();
     let saved = padEditId ? list.find((x) => x.id === padEditId) : null;
+    const oldSrc = saved ? saved.src : null;
     if (saved) { saved.src = url; if (name) saved.name = name; }
     else { saved = { id: 's' + Date.now(), name: name || `Signature ${list.length + 1}`, src: url }; list.push(saved); }
     if (!saveSigs(list)) { toast('Could not save on this device'); return; }
     toast('Signature saved');
     leavePad();
-    if (padReturn === 'editor') placeSig(saved.src);
+    if (padReturn === 'editor') {
+      if (oldSrc) { // redrew a saved signature: update it everywhere in this document
+        items.filter((it) => it.type === 'sig' && (it.sigId === saved.id || it.src === oldSrc)).forEach((it) => replaceSig(it, saved));
+      } else if (padReplace && items.includes(padReplace)) replaceSig(padReplace, saved);
+      else placeSig(saved);
+    }
   };
 
   function trimCanvas(c) {
@@ -395,25 +401,48 @@
     return { x: clamp(0.5 - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, Math.max(0, 1 - h)) };
   }
 
-  $('addSig').onclick = () => {
+  // Signature picker. replaceItem = a placed signature to swap; null = place a new one.
+  let pickerReplace = null;
+  function openPicker(replaceItem = null) {
     if (!pages.length) return;
     const sigs = getSigs();
-    if (!sigs.length) { toast('Draw a signature first'); openPad(null, 'editor'); return; }
-    if (sigs.length === 1) { placeSig(sigs[0].src); return; }
+    if (!sigs.length) { toast('Draw a signature first'); openPad(null, 'editor', replaceItem); return; }
+    pickerReplace = replaceItem;
+    $('pickerTitle').textContent = replaceItem ? 'Change this signature to…' : 'Choose a signature';
     const list = $('pickerList'); list.innerHTML = '';
-    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => { $('picker').hidden = true; placeSig(s.src); }; list.append(c); });
+    sigs.forEach((s) => {
+      const card = el('div', 'sig-card');
+      const pick = el('button', 'pick');
+      const im = el('img'); im.src = s.src; im.alt = s.name;
+      pick.append(el('div', 'name', s.name), im);
+      pick.onclick = () => { $('picker').hidden = true; if (pickerReplace) replaceSig(pickerReplace, s); else placeSig(s); };
+      const acts = el('div', 'acts');
+      acts.append(btn('✎ Redraw', () => { $('picker').hidden = true; openPad(s.id, 'editor'); }));
+      card.append(pick, acts); list.append(card);
+    });
     $('picker').hidden = false;
-  };
+  }
+  $('addSig').onclick = () => openPicker(null);
   $('pickerClose').onclick = () => { $('picker').hidden = true; };
-  $('pickerNew').onclick = () => { $('picker').hidden = true; openPad(null, 'editor'); };
+  $('pickerNew').onclick = () => { $('picker').hidden = true; openPad(null, 'editor', pickerReplace); };
 
-  async function placeSig(src) {
+  async function placeSig(s) {
     if (!pages.length) return;
-    const img = await loadImg(src);
+    const img = await loadImg(s.src);
     const pi = visiblePageIndex(), pg = pages[pi];
     const ratio = img.height / img.width;
     const w = 0.3, h = (w * pg.w * ratio) / pg.h;
-    addItem({ page: pi, type: 'sig', w, h, src, ratio, ...centerSpot(pi, w, h) });
+    addItem({ page: pi, type: 'sig', sigId: s.id, w, h, src: s.src, ratio, ...centerSpot(pi, w, h) });
+  }
+
+  // Swap a placed signature for another saved one (keeps its position and width).
+  async function replaceSig(it, s) {
+    const img = await loadImg(s.src);
+    const pg = pages[it.page];
+    it.src = s.src; it.sigId = s.id; it.ratio = img.height / img.width;
+    it.h = (it.w * pg.w * it.ratio) / pg.h;
+    it.el.querySelector('img').src = s.src;
+    layoutItem(it); select(it); scheduleSave();
   }
 
   function addTextItem(text) {
@@ -432,11 +461,9 @@
     const del = el('div', 'h del', '×');
     const rs = el('div', 'h rs', '⤡');
     node.append(del, rs);
-    if (it.type === 'text') {
-      const ed = el('div', 'h ed', '✎');
-      ed.addEventListener('pointerdown', (e) => { e.stopPropagation(); editText(it); });
-      node.append(ed);
-    }
+    const ed = el('div', 'h ed', '✎');
+    ed.addEventListener('pointerdown', (e) => { e.stopPropagation(); editItem(it); });
+    node.append(ed);
     it.el = node;
     pages[it.page].layer.append(node);
     items.push(it);
@@ -454,6 +481,8 @@
       s.fontSize = it.fs * pg.el.clientWidth + 'px';
     }
   }
+
+  function editItem(it) { if (it.type === 'text') editText(it); else openPicker(it); }
 
   function editText(it) {
     const t = prompt('Edit text:', it.text);
@@ -500,7 +529,7 @@
         it.el.removeEventListener('pointerup', up);
         it.el.removeEventListener('pointercancel', up);
         if (moved) scheduleSave();
-        else if (wasSelected && it.type === 'text') editText(it);
+        else if (wasSelected) editItem(it);
       };
       it.el.addEventListener('pointermove', move);
       it.el.addEventListener('pointerup', up);

@@ -84,3 +84,5 @@ h2.section { font-size: 17px; margin: 10px 0 2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); background: #0f172a; color: #fff;
   padding: 10px 16px; border-radius: 10px; z-index: 70; font-size: 15px; max-width: 90%; text-align: center; }
+
+.sig-card .pick { display: block; width: 100%; border: none; padding: 0; text-align: left; background: transparent; }
