@@ -69,7 +69,7 @@ h2.section { font-size: 17px; margin: 10px 0 2px; }
 
 .tools {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
   background: #fff; border-top: 1px solid #e2e8f0; padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 .tools button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px; font-size: 20px; }
@@ -86,3 +86,19 @@ h2.section { font-size: 17px; margin: 10px 0 2px; }
   padding: 10px 16px; border-radius: 10px; z-index: 70; font-size: 15px; max-width: 90%; text-align: center; }
 
 .sig-card .pick { display: block; width: 100%; border: none; padding: 0; text-align: left; background: transparent; }
+
+.page svg.ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.pages.drawing .page { touch-action: none; }
+.pages.drawing .item { pointer-events: none; }
+.drawbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #fff; border-top: 1px solid #e2e8f0;
+  padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+.drawbar p { margin: 6px 0 0; }
+.pens { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.pens .sep { width: 1px; height: 28px; background: #e2e8f0; margin: 0 4px; }
+.dot { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: var(--c); border: 3px solid #fff; box-shadow: 0 0 0 1px #cbd5e1; }
+.dot.on { box-shadow: 0 0 0 3px #1d4ed8; }
+.size { width: 40px; height: 40px; padding: 0; border-radius: 10px; display: flex; align-items: center; justify-content: center; }
+.size i { display: block; border-radius: 50%; background: #0f172a; }
+.size.on { border: 2px solid #1d4ed8; }
+.drawacts { display: flex; gap: 10px; margin-top: 10px; }
+.drawacts button { flex: 1; }

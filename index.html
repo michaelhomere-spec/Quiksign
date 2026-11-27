@@ -81,10 +81,27 @@
       <span></span>
     </header>
     <div id="pages" class="pages"></div>
-    <nav class="tools">
+    <div id="drawBar" class="drawbar" hidden>
+      <div class="pens">
+        <button data-color="#000000" class="dot on" style="--c:#000000" aria-label="Black"></button>
+        <button data-color="#1d4ed8" class="dot" style="--c:#1d4ed8" aria-label="Blue"></button>
+        <button data-color="#dc2626" class="dot" style="--c:#dc2626" aria-label="Red"></button>
+        <span class="sep"></span>
+        <button data-size="1.2" class="size" aria-label="Thin"><i style="width:4px;height:4px"></i></button>
+        <button data-size="2.5" class="size on" aria-label="Medium"><i style="width:8px;height:8px"></i></button>
+        <button data-size="5" class="size" aria-label="Thick"><i style="width:14px;height:14px"></i></button>
+      </div>
+      <div class="drawacts">
+        <button id="drawUndo">↶ Undo</button>
+        <button id="drawDone" class="primary">Done</button>
+      </div>
+      <p class="muted small center">Draw with your finger. Tap Done to scroll.</p>
+    </div>
+    <nav id="tools" class="tools">
       <button id="addSig">✍️<span>Sign</span></button>
       <button id="addText">T<span>Text</span></button>
       <button id="addDate">📅<span>Date</span></button>
+      <button id="addDraw">🖊️<span>Draw</span></button>
       <button id="expPdf" class="primary">⬇<span>PDF</span></button>
       <button id="expJpg" class="primary">🖼<span>JPEG</span></button>
     </nav>

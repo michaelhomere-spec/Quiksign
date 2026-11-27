@@ -22,6 +22,9 @@
   let nextId = 1;
   let exportFiles = [];
   let editorScroll = 0;
+  let inks = [];            // freehand strokes: { page, color, w, pts: [[x, y], ...] }  (PDF points, as displayed)
+  let drawMode = false;
+  let penColor = '#000000', penWidth = 2.5;
 
   // ---------- small helpers ----------
   const currentScreen = () => { const s = document.querySelector('.screen:not([hidden])'); return s ? s.id : 'home'; };
@@ -101,7 +104,7 @@
     try {
       const d = await DB.get(docId);
       if (!d) return;
-      d.items = items.map(serial); d.updated = Date.now();
+      d.items = items.map(serial); d.inks = inks; d.updated = Date.now();
       if (extra) Object.assign(d, extra);
       await DB.put(d);
     } catch (e) { console.error(e); }
@@ -159,7 +162,7 @@
     $('recentWrap').hidden = !live.length;
     for (const d of live) {
       const card = el('div', 'doc-card');
-      const n = (d.items || []).length;
+      const n = (d.items || []).length + (d.inks || []).length;
       const info = el('button', 'doc-info');
       info.append(el('div', 'name', d.name), el('div', 'muted small', `Edited ${when(d.updated)} · ${n} item${n === 1 ? '' : 's'}${d.exported ? ' · Exported' : ''}`));
       info.onclick = () => resumeDoc(d.id);
@@ -321,7 +324,8 @@
     busy('Opening PDF…');
     try {
       pdfBytes = bytes; fileName = name || 'document.pdf';
-      items = []; selected = null; pages = []; docId = null;
+      items = []; inks = []; selected = null; pages = []; docId = null;
+      exitDraw();
       $('docName').textContent = fileName;
       const container = $('pages'); container.innerHTML = '';
       show('editor');
@@ -333,18 +337,25 @@
         const pageEl = el('div', 'page');
         const canvas = el('canvas');
         const layer = el('div', 'layer');
-        pageEl.append(canvas, layer); container.append(pageEl);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'ink');
+        svg.setAttribute('viewBox', `0 0 ${vp1.width} ${vp1.height}`);
+        svg.setAttribute('preserveAspectRatio', 'none');
+        pageEl.append(canvas, svg, layer); container.append(pageEl);
+        bindDraw(pageEl, n - 1);
         const cssW = pageEl.clientWidth || 360;
         let scale = (cssW / vp1.width) * dpr;
         const maxPx = 5e6; if (vp1.width * vp1.height * scale * scale > maxPx) scale = Math.sqrt(maxPx / (vp1.width * vp1.height));
         const vp = page.getViewport({ scale });
         canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-        pages.push({ el: pageEl, layer, w: vp1.width, h: vp1.height, pdfPage: page });
+        pages.push({ el: pageEl, layer, svg, w: vp1.width, h: vp1.height, pdfPage: page });
       }
       if (saved) {
         docId = saved.id;
         for (const it of saved.items || []) if (it.page < pages.length) addItem(it, false);
+        inks = (saved.inks || []).filter((k) => k.page < pages.length);
+        pages.forEach((_, i) => renderInk(i));
         select(null);
       } else {
         const id = 'd' + Date.now();
@@ -561,6 +572,64 @@
   $('pages').addEventListener('pointerdown', (e) => { if (!e.target.closest('.item')) select(null); });
   window.addEventListener('resize', () => items.forEach(layoutItem));
 
+  // ---------- freehand drawing ----------
+  const NS = 'http://www.w3.org/2000/svg';
+  const pathD = (pts) => pts.length === 1
+    ? `M${pts[0][0]} ${pts[0][1]}l0.01 0`
+    : 'M' + pts.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join('L');
+  function strokeEl(k) {
+    const pth = document.createElementNS(NS, 'path');
+    pth.setAttribute('fill', 'none'); pth.setAttribute('stroke', k.color); pth.setAttribute('stroke-width', k.w);
+    pth.setAttribute('stroke-linecap', 'round'); pth.setAttribute('stroke-linejoin', 'round');
+    pth.setAttribute('d', pathD(k.pts));
+    return pth;
+  }
+  function renderInk(pi) {
+    const svg = pages[pi].svg; svg.innerHTML = '';
+    inks.filter((k) => k.page === pi).forEach((k) => svg.append(strokeEl(k)));
+  }
+  function bindDraw(pageEl, pi) {
+    pageEl.addEventListener('pointerdown', (e) => {
+      if (!drawMode) return;
+      e.preventDefault();
+      const pg = pages[pi], r = pageEl.getBoundingClientRect();
+      const pt = (ev) => [clamp((ev.clientX - r.left) / r.width, 0, 1) * pg.w, clamp((ev.clientY - r.top) / r.height, 0, 1) * pg.h];
+      const k = { page: pi, color: penColor, w: penWidth, pts: [pt(e)] };
+      inks.push(k);
+      const pth = strokeEl(k); pg.svg.append(pth);
+      pageEl.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
+        for (const x of (evs.length ? evs : [ev])) k.pts.push(pt(x));
+        pth.setAttribute('d', pathD(k.pts));
+      };
+      const up = () => {
+        pageEl.removeEventListener('pointermove', move); pageEl.removeEventListener('pointerup', up); pageEl.removeEventListener('pointercancel', up);
+        scheduleSave();
+      };
+      pageEl.addEventListener('pointermove', move); pageEl.addEventListener('pointerup', up); pageEl.addEventListener('pointercancel', up);
+    });
+  }
+  function enterDraw() {
+    if (!pages.length) return;
+    drawMode = true; select(null);
+    $('pages').classList.add('drawing'); $('drawBar').hidden = false; $('tools').hidden = true;
+  }
+  function exitDraw() {
+    drawMode = false;
+    $('pages').classList.remove('drawing'); $('drawBar').hidden = true; $('tools').hidden = false;
+  }
+  function markPen() {
+    document.querySelectorAll('#drawBar [data-color]').forEach((b) => b.classList.toggle('on', b.dataset.color === penColor));
+    document.querySelectorAll('#drawBar [data-size]').forEach((b) => b.classList.toggle('on', +b.dataset.size === penWidth));
+  }
+  $('addDraw').onclick = () => { penColor = '#000000'; markPen(); enterDraw(); };
+  $('drawDone').onclick = exitDraw;
+  $('drawUndo').onclick = () => { const k = inks.pop(); if (k) { renderInk(k.page); scheduleSave(); } };
+  document.querySelectorAll('#drawBar [data-color]').forEach((b) => { b.onclick = () => { penColor = b.dataset.color; markPen(); }; });
+  document.querySelectorAll('#drawBar [data-size]').forEach((b) => { b.onclick = () => { penWidth = +b.dataset.size; markPen(); }; });
+  const hexRgb = (h) => { const n = parseInt(h.slice(1), 16); return PDFLib.rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
+
   // Item geometry in displayed PDF points (y down from top-left of the page as shown).
   function geom(it) {
     const pg = pages[it.page];
@@ -571,7 +640,8 @@
 
   async function closeEditor() {
     await saveNow();
-    pdfBytes = null; pages = []; items = []; docId = null; selected = null;
+    exitDraw();
+    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null;
     $('pages').innerHTML = '';
     show('home');
   }
@@ -579,7 +649,8 @@
 
   // ---------- phone Back button ----------
   window.addEventListener('popstate', () => {
-    if (!$('picker').hidden) $('picker').hidden = true;
+    if (drawMode) exitDraw();
+    else if (!$('picker').hidden) $('picker').hidden = true;
     else if (!$('sheet').hidden) $('sheet').hidden = true;
     else {
       const cur = currentScreen();
@@ -627,11 +698,23 @@
         });
       }
     }
+    for (const k of inks) {
+      const page = docPages[k.page];
+      const rot = ((page.getRotation().angle % 360) + 360) % 360;
+      const box = page.getCropBox();
+      const color = hexRgb(k.color);
+      const P = k.pts.map(([x, y]) => toPdf(x, y, box, rot));
+      if (P.length === 1) { page.drawCircle({ x: P[0].x, y: P[0].y, size: k.w / 2, color }); continue; }
+      for (let i = 1; i < P.length; i++) {
+        page.drawLine({ start: P[i - 1], end: P[i], thickness: k.w, color, lineCap: PDFLib.LineCapStyle.Round });
+      }
+    }
     return doc.save();
   }
 
   $('expPdf').onclick = async () => {
     if (!pdfBytes) return;
+    exitDraw();
     select(null); busy('Creating PDF…');
     try {
       const out = await buildPdf();
@@ -668,6 +751,14 @@
             ctx.font = `${g.size * S}px Helvetica, Arial, sans-serif`;
             g.lines.forEach((line, k) => ctx.fillText(line, g.L * S, (g.T + g.size * (BASELINE + k)) * S));
           }
+        }
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (const k of inks.filter((x) => x.page === i)) {
+          ctx.strokeStyle = k.color; ctx.lineWidth = k.w * S;
+          ctx.beginPath(); ctx.moveTo(k.pts[0][0] * S, k.pts[0][1] * S);
+          if (k.pts.length === 1) ctx.lineTo(k.pts[0][0] * S + 0.01, k.pts[0][1] * S);
+          for (const [x, y] of k.pts.slice(1)) ctx.lineTo(x * S, y * S);
+          ctx.stroke();
         }
         const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
         const suffix = pages.length > 1 ? `-p${i + 1}` : '';

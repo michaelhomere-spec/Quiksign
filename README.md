@@ -8,6 +8,7 @@ It's an installable web app (PWA). No server, no account: everything runs on the
 - **Share to app**: shows up in the Android Share menu for PDFs once installed
 - **Saved signatures**: keep several (e.g. Michael, Remi, Initials). Redraw, rename or delete any of them. Upload a photo instead of drawing and the paper background is removed
 - **Sign / Text / Date**: drag to move, blue handle to resize, red × to delete, ✎ or tap again to edit text
+- **Draw**: write or draw freehand on any page in black, blue or red, with thin, medium or thick lines, plus Undo
 - **Auto-save**: every document you open is saved with your signatures and text. Close the app anytime and pick up from *Recent documents*
 - **Trash**: deleted documents and signatures stay for 30 days and can be restored
 - **Export PDF**: keeps the original PDF (sharp text) and adds your signature and text
