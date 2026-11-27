@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d4ed8">
+  <title>PDF Quick Sign</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Home -->
+  <section id="home" class="screen">
+    <header class="bar"><h1>PDF Quick Sign</h1></header>
+    <div class="home-body">
+      <button id="openBtn" class="big primary">Open PDF</button>
+      <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+      <button id="sigSetupBtn" class="big">My signature</button>
+      <div id="sigPreviewWrap" class="sig-preview-wrap" hidden>
+        <p class="muted">Saved signature</p>
+        <img id="sigPreview" alt="Saved signature">
+      </div>
+      <p class="muted small">Tip: install this app (Chrome menu → Install app), then share any PDF to "Quick Sign".</p>
+    </div>
+  </section>
+
+  <!-- Signature setup -->
+  <section id="sigScreen" class="screen" hidden>
+    <header class="bar">
+      <button id="sigBack" class="ghost">‹ Back</button>
+      <h1>My signature</h1>
+      <span></span>
+    </header>
+    <p class="muted center">Sign with your finger in the box</p>
+    <div class="pad-wrap"><canvas id="pad"></canvas></div>
+    <div class="row">
+      <button id="padClear">Clear</button>
+      <button id="padUpload">Upload image</button>
+      <input id="sigFile" type="file" accept="image/*" hidden>
+      <button id="padSave" class="primary">Save</button>
+    </div>
+  </section>
+
+  <!-- Editor -->
+  <section id="editor" class="screen" hidden>
+    <header class="bar">
+      <button id="edBack" class="ghost">‹ Close</button>
+      <h1 id="docName">Document</h1>
+      <span></span>
+    </header>
+    <div id="pages" class="pages"></div>
+    <nav class="tools">
+      <button id="addSig">✍️<span>Sign</span></button>
+      <button id="addText">T<span>Text</span></button>
+      <button id="addDate">📅<span>Date</span></button>
+      <button id="expPdf" class="primary">⬇<span>PDF</span></button>
+      <button id="expJpg" class="primary">🖼<span>JPEG</span></button>
+    </nav>
+  </section>
+
+  <!-- Export result -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-card">
+      <p id="sheetMsg"></p>
+      <div class="col">
+        <button id="sheetShare" class="primary big">Share</button>
+        <button id="sheetSave" class="big">Save to phone</button>
+        <button id="sheetClose" class="ghost">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="busy" class="busy" hidden><div class="spinner"></div><p id="busyMsg">Working…</p></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="vendor/pdf.min.js"></script>
+  <script src="vendor/pdf-lib.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
