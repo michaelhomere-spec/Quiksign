@@ -1,72 +1,139 @@
-/* PDF Quick Sign — open/share a PDF, place your saved signature and text, export PDF or JPEG. */
+/* PDF Quick Sign — open/share a PDF, place saved signatures and text, export PDF or JPEG.
+   Everything stays on the phone: signatures in localStorage, documents in IndexedDB. */
 (() => {
   'use strict';
 
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
-  const SIG_KEY = 'qs.signature';
+  const SIG_KEY = 'qs.signature';        // v1: single signature (migrated)
+  const SIGS_KEY = 'qs.signatures';      // [{ id, name, src }]
+  const SIG_TRASH_KEY = 'qs.sigTrash';   // [{ id, name, src, deletedAt }]
   const SHARE_CACHE = 'quicksign-shared';
+  const TRASH_DAYS = 30;
   const BASELINE = 0.8465; // baseline position (fraction of font size) for line-height:1 Helvetica/Arial
   const $ = (id) => document.getElementById(id);
 
   // ---------- state ----------
   let pdfBytes = null;      // original file bytes (Uint8Array)
   let fileName = 'document.pdf';
-  let pages = [];           // { el, layer, w, h }  w/h = page size in PDF points, as displayed
+  let docId = null;         // id of the saved document being edited
+  let pages = [];           // { el, layer, w, h, pdfPage }  w/h = page size in PDF points, as displayed
   let items = [];           // { id, page, type, x, y, w, h, src, ratio, text, fs, el }
   let selected = null;
   let nextId = 1;
   let exportFiles = [];
+  let editorScroll = 0;
 
   // ---------- small helpers ----------
-  const show = (id) => {
+  const currentScreen = () => { const s = document.querySelector('.screen:not([hidden])'); return s ? s.id : 'home'; };
+  function show(id) {
     for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
     window.scrollTo(0, 0);
-  };
+    // Phone Back button: keep one history entry while away from home.
+    if (id !== 'home' && !history.state) history.pushState({ qs: 1 }, '');
+    if (id === 'home') { refreshHome(); if (history.state) history.back(); }
+  }
   const toast = (msg, ms = 2500) => {
     const t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
   };
   const busy = (msg) => { $('busyMsg').textContent = msg || 'Working…'; $('busy').hidden = !msg; };
-  // Saved signatures live only in this phone's browser storage: [{ id, name, src }]
-  const SIGS_KEY = 'qs.signatures';
-  function getSigs() {
-    try {
-      const raw = localStorage.getItem(SIGS_KEY);
-      if (raw) return JSON.parse(raw);
-      const old = localStorage.getItem(SIG_KEY); // from the first version (one signature)
-      if (old) {
-        const list = [{ id: 's' + Date.now(), name: 'My signature', src: old }];
-        localStorage.setItem(SIGS_KEY, JSON.stringify(list));
-        localStorage.removeItem(SIG_KEY);
-        return list;
-      }
-    } catch (e) { /* storage unavailable */ }
-    return [];
-  }
-  const saveSigs = (list) => { try { localStorage.setItem(SIGS_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } };
   const baseName = () => fileName.replace(/\.pdf$/i, '') || 'document';
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
   const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`; };
+  const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const btn = (label, fn, cls) => { const b = el('button', cls, label); b.onclick = fn; return b; };
 
-  function sigCard(s, withActions) {
-    const card = document.createElement(withActions ? 'div' : 'button');
-    card.className = 'sig-card';
-    const n = document.createElement('div'); n.className = 'name'; n.textContent = s.name;
-    const im = document.createElement('img'); im.src = s.src; im.alt = s.name;
-    card.append(n, im);
-    if (withActions) {
-      const acts = document.createElement('div'); acts.className = 'acts';
-      const mk = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; acts.append(b); };
-      mk('Redraw', () => openPad(s.id, 'sigList'));
-      mk('Rename', () => {
-        const t = prompt('Name:', s.name); if (!t || !t.trim()) return;
-        const list = getSigs(); const x = list.find((y) => y.id === s.id); if (x) { x.name = t.trim(); saveSigs(list); refreshSigLists(); }
+  // ---------- storage: signatures ----------
+  const readJSON = (k) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : null; } catch (e) { return null; } };
+  const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+  function getSigs() {
+    const list = readJSON(SIGS_KEY);
+    if (list) return list;
+    try {
+      const old = localStorage.getItem(SIG_KEY);
+      if (old) {
+        const l = [{ id: 's' + Date.now(), name: 'My signature', src: old }];
+        writeJSON(SIGS_KEY, l); localStorage.removeItem(SIG_KEY);
+        return l;
+      }
+    } catch (e) { /* storage unavailable */ }
+    return [];
+  }
+  const saveSigs = (l) => writeJSON(SIGS_KEY, l);
+  const getSigTrash = () => readJSON(SIG_TRASH_KEY) || [];
+  const saveSigTrash = (l) => writeJSON(SIG_TRASH_KEY, l);
+
+  // ---------- storage: documents (IndexedDB) ----------
+  const DB = (() => {
+    let p;
+    const open = () => p || (p = new Promise((res, rej) => {
+      const r = indexedDB.open('quicksign', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('docs', { keyPath: 'id' });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }));
+    const run = async (mode, fn) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('docs', mode);
+        const req = fn(t.objectStore('docs'));
+        t.oncomplete = () => res(req ? req.result : undefined);
+        t.onerror = () => rej(t.error);
       });
-      mk('Delete', () => {
-        if (!confirm(`Delete "${s.name}"?`)) return;
-        saveSigs(getSigs().filter((y) => y.id !== s.id)); refreshSigLists();
-      }, 'danger');
+    };
+    return {
+      get: (id) => run('readonly', (s) => s.get(id)),
+      all: () => run('readonly', (s) => s.getAll()),
+      put: (d) => run('readwrite', (s) => s.put(d)),
+      del: (id) => run('readwrite', (s) => s.delete(id))
+    };
+  })();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  const serial = (it) => ({ page: it.page, type: it.type, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs });
+  let saveTimer = null;
+  const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
+  async function saveNow(extra) {
+    clearTimeout(saveTimer);
+    if (!docId) return;
+    try {
+      const d = await DB.get(docId);
+      if (!d) return;
+      d.items = items.map(serial); d.updated = Date.now();
+      if (extra) Object.assign(d, extra);
+      await DB.put(d);
+    } catch (e) { console.error(e); }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+
+  async function purgeTrash() {
+    const cutoff = Date.now() - TRASH_DAYS * 864e5;
+    saveSigTrash(getSigTrash().filter((s) => s.deletedAt > cutoff));
+    try { for (const d of await DB.all()) if (d.deletedAt && d.deletedAt < cutoff) await DB.del(d.id); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- home ----------
+  function sigCard(s, withActions) {
+    const card = el(withActions ? 'div' : 'button', 'sig-card');
+    const im = el('img'); im.src = s.src; im.alt = s.name;
+    card.append(el('div', 'name', s.name), im);
+    if (withActions) {
+      const acts = el('div', 'acts');
+      acts.append(
+        btn('Redraw', () => openPad(s.id, 'sigList')),
+        btn('Rename', () => {
+          const t = prompt('Name:', s.name); if (!t || !t.trim()) return;
+          const l = getSigs(); const x = l.find((y) => y.id === s.id); if (x) { x.name = t.trim(); saveSigs(l); refreshSigLists(); }
+        }),
+        btn('Delete', () => {
+          const l = getSigs(); const x = l.find((y) => y.id === s.id); if (!x) return;
+          saveSigs(l.filter((y) => y.id !== s.id));
+          saveSigTrash([{ ...x, deletedAt: Date.now() }, ...getSigTrash()]);
+          refreshSigLists(); toast(`"${x.name}" moved to Trash`);
+        }, 'danger')
+      );
       card.append(acts);
     }
     return card;
@@ -75,27 +142,91 @@
   function refreshSigLists() {
     const sigs = getSigs();
     const home = $('homeSigs'); home.innerHTML = '';
-    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => show('sigList'); home.append(c); });
-    const items = $('sigItems'); items.innerHTML = '';
-    if (!sigs.length) { const p = document.createElement('p'); p.className = 'muted center'; p.textContent = 'No signatures yet.'; items.append(p); }
-    sigs.forEach((s) => items.append(sigCard(s, true)));
+    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => { refreshSigLists(); show('sigList'); }; home.append(c); });
+    const list = $('sigItems'); list.innerHTML = '';
+    if (!sigs.length) list.append(el('p', 'muted center', 'No signatures yet.'));
+    sigs.forEach((s) => list.append(sigCard(s, true)));
     $('sigListBtn').textContent = sigs.length ? `My signatures (${sigs.length})` : 'My signatures';
   }
 
-  // ---------- home ----------
-  let editorScroll = 0;
+  async function refreshHome() {
+    refreshSigLists();
+    let docs = [];
+    try { docs = await DB.all(); } catch (e) { /* ignore */ }
+    const live = docs.filter((d) => !d.deletedAt).sort((a, b) => b.updated - a.updated);
+    const trashCount = docs.filter((d) => d.deletedAt).length + getSigTrash().length;
+    const box = $('recentList'); box.innerHTML = '';
+    $('recentWrap').hidden = !live.length;
+    for (const d of live) {
+      const card = el('div', 'doc-card');
+      const n = (d.items || []).length;
+      const info = el('button', 'doc-info');
+      info.append(el('div', 'name', d.name), el('div', 'muted small', `Edited ${when(d.updated)} · ${n} item${n === 1 ? '' : 's'}${d.exported ? ' · Exported' : ''}`));
+      info.onclick = () => resumeDoc(d.id);
+      const del = btn('🗑', async () => {
+        d.deletedAt = Date.now(); await DB.put(d); toast(`"${d.name}" moved to Trash`); refreshHome();
+      }, 'icon-btn');
+      del.setAttribute('aria-label', 'Move to Trash');
+      card.append(info, del);
+      box.append(card);
+    }
+    $('trashBtn').textContent = trashCount ? `Trash (${trashCount})` : 'Trash';
+  }
+
+  // ---------- trash ----------
+  async function refreshTrash() {
+    const box = $('trashList'); box.innerHTML = '';
+    let docs = [];
+    try { docs = (await DB.all()).filter((d) => d.deletedAt).sort((a, b) => b.deletedAt - a.deletedAt); } catch (e) { /* ignore */ }
+    const sigs = getSigTrash();
+    if (!docs.length && !sigs.length) { box.append(el('p', 'muted center', 'Trash is empty.')); $('emptyTrash').hidden = true; return; }
+    $('emptyTrash').hidden = false;
+    for (const d of docs) {
+      const card = el('div', 'sig-card');
+      card.append(el('div', 'name', '📄 ' + d.name), el('div', 'muted small', `Deleted ${when(d.deletedAt)}`));
+      const acts = el('div', 'acts');
+      acts.append(
+        btn('Restore', async () => { delete d.deletedAt; d.updated = Date.now(); await DB.put(d); toast('Restored'); refreshTrash(); }),
+        btn('Delete forever', async () => { if (!confirm(`Permanently delete "${d.name}"?`)) return; await DB.del(d.id); refreshTrash(); }, 'danger')
+      );
+      card.append(acts); box.append(card);
+    }
+    for (const s of sigs) {
+      const card = el('div', 'sig-card');
+      const im = el('img'); im.src = s.src; im.alt = s.name;
+      card.append(el('div', 'name', '✍️ ' + s.name), im, el('div', 'muted small', `Deleted ${when(s.deletedAt)}`));
+      const acts = el('div', 'acts');
+      acts.append(
+        btn('Restore', () => {
+          saveSigTrash(getSigTrash().filter((x) => x.id !== s.id));
+          const { deletedAt, ...rest } = s; saveSigs([...getSigs(), rest]); toast('Restored'); refreshTrash();
+        }),
+        btn('Delete forever', () => { if (!confirm(`Permanently delete "${s.name}"?`)) return; saveSigTrash(getSigTrash().filter((x) => x.id !== s.id)); refreshTrash(); }, 'danger')
+      );
+      card.append(acts); box.append(card);
+    }
+  }
+  $('trashBtn').onclick = () => { show('trash'); refreshTrash(); };
+  $('trashBack').onclick = () => show('home');
+  $('emptyTrash').onclick = async () => {
+    if (!confirm('Permanently delete everything in Trash?')) return;
+    try { for (const d of await DB.all()) if (d.deletedAt) await DB.del(d.id); } catch (e) { /* ignore */ }
+    saveSigTrash([]); refreshTrash();
+  };
+
   $('openBtn').onclick = () => $('fileInput').click();
   $('fileInput').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (f) openPdf(new Uint8Array(await f.arrayBuffer()), f.name);
   };
   $('sigListBtn').onclick = () => { refreshSigLists(); show('sigList'); };
-  $('listBack').onclick = () => { refreshSigLists(); show('home'); };
+  $('listBack').onclick = () => show('home');
   $('addSigBtn').onclick = () => openPad(null, 'sigList');
 
   // ---------- signature pad ----------
   const pad = $('pad');
   let padCtx = null, drawing = false, padDirty = false;
+  let padEditId = null, padReturn = 'sigList';
 
   function setupPad() {
     const dpr = window.devicePixelRatio || 1;
@@ -113,7 +244,6 @@
   const endDraw = () => { drawing = false; };
   pad.addEventListener('pointerup', endDraw); pad.addEventListener('pointercancel', endDraw);
 
-  let padEditId = null, padReturn = 'sigList';
   function openPad(editId, returnTo) {
     padEditId = editId; padReturn = returnTo;
     const s = editId ? getSigs().find((x) => x.id === editId) : null;
@@ -153,14 +283,10 @@
     const url = trimCanvas(pad);
     if (!url) { toast('Signature is empty'); return; }
     const list = getSigs();
-    let name = $('sigName').value.trim();
-    let saved;
-    if (padEditId && (saved = list.find((x) => x.id === padEditId))) {
-      saved.src = url; if (name) saved.name = name;
-    } else {
-      saved = { id: 's' + Date.now(), name: name || `Signature ${list.length + 1}`, src: url };
-      list.push(saved);
-    }
+    const name = $('sigName').value.trim();
+    let saved = padEditId ? list.find((x) => x.id === padEditId) : null;
+    if (saved) { saved.src = url; if (name) saved.name = name; }
+    else { saved = { id: 's' + Date.now(), name: name || `Signature ${list.length + 1}`, src: url }; list.push(saved); }
     if (!saveSigs(list)) { toast('Could not save on this device'); return; }
     toast('Signature saved');
     leavePad();
@@ -175,8 +301,8 @@
       if (data[(y * width + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     }
     if (x1 < 0) return null;
-    const pad2 = 6; x0 = Math.max(0, x0 - pad2); y0 = Math.max(0, y0 - pad2);
-    x1 = Math.min(width - 1, x1 + pad2); y1 = Math.min(height - 1, y1 + pad2);
+    const m = 6; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m);
+    x1 = Math.min(width - 1, x1 + m); y1 = Math.min(height - 1, y1 + m);
     const out = document.createElement('canvas');
     out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
     out.getContext('2d').drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
@@ -184,11 +310,12 @@
   }
 
   // ---------- open & render PDF ----------
-  async function openPdf(bytes, name) {
+  // saved: an existing document record to resume (with its items); otherwise a new one is created.
+  async function openPdf(bytes, name, saved) {
     busy('Opening PDF…');
     try {
       pdfBytes = bytes; fileName = name || 'document.pdf';
-      items = []; selected = null; pages = [];
+      items = []; selected = null; pages = []; docId = null;
       $('docName').textContent = fileName;
       const container = $('pages'); container.innerHTML = '';
       show('editor');
@@ -197,22 +324,42 @@
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);
         const vp1 = page.getViewport({ scale: 1 });
-        const el = document.createElement('div'); el.className = 'page';
-        const canvas = document.createElement('canvas');
-        const layer = document.createElement('div'); layer.className = 'layer';
-        el.append(canvas, layer); container.append(el);
-        const cssW = el.clientWidth || 360;
+        const pageEl = el('div', 'page');
+        const canvas = el('canvas');
+        const layer = el('div', 'layer');
+        pageEl.append(canvas, layer); container.append(pageEl);
+        const cssW = pageEl.clientWidth || 360;
         let scale = (cssW / vp1.width) * dpr;
         const maxPx = 5e6; if (vp1.width * vp1.height * scale * scale > maxPx) scale = Math.sqrt(maxPx / (vp1.width * vp1.height));
         const vp = page.getViewport({ scale });
         canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-        pages.push({ el, layer, w: vp1.width, h: vp1.height, pdfPage: page });
+        pages.push({ el: pageEl, layer, w: vp1.width, h: vp1.height, pdfPage: page });
+      }
+      if (saved) {
+        docId = saved.id;
+        for (const it of saved.items || []) if (it.page < pages.length) addItem(it, false);
+        select(null);
+      } else {
+        const id = 'd' + Date.now();
+        try {
+          await DB.put({ id, name: fileName, pdf: new Blob([bytes], { type: 'application/pdf' }), items: [], created: Date.now(), updated: Date.now() });
+          docId = id;
+        } catch (e) { console.error(e); toast('Auto-save unavailable on this device'); }
       }
     } catch (err) {
       console.error(err);
       toast('Could not open this PDF'); show('home');
     } finally { busy(''); }
+  }
+
+  async function resumeDoc(id) {
+    try {
+      const d = await DB.get(id);
+      if (!d) { toast('Document not found'); return; }
+      const bytes = new Uint8Array(await d.pdf.arrayBuffer());
+      await openPdf(bytes, d.name, d);
+    } catch (e) { console.error(e); toast('Could not open saved document'); }
   }
 
   async function loadShared() {
@@ -267,33 +414,35 @@
     const ratio = img.height / img.width;
     const w = 0.3, h = (w * pg.w * ratio) / pg.h;
     addItem({ page: pi, type: 'sig', w, h, src, ratio, ...centerSpot(pi, w, h) });
-  };
+  }
 
   function addTextItem(text) {
     if (!pages.length || !text) return;
     const pi = visiblePageIndex();
-    const fs = 0.022;
-    addItem({ page: pi, type: 'text', text, fs, ...centerSpot(pi, 0.25, 0.03) });
+    addItem({ page: pi, type: 'text', text, fs: 0.022, ...centerSpot(pi, 0.25, 0.03) });
   }
   $('addText').onclick = () => { const t = prompt('Text to add:'); if (t && t.trim()) addTextItem(t); };
   $('addDate').onclick = () => addTextItem(today());
 
-  function addItem(props) {
-    const it = { id: nextId++, ...props };
-    const el = document.createElement('div');
-    el.className = 'item ' + it.type;
-    if (it.type === 'sig') { const im = document.createElement('img'); im.src = it.src; im.alt = ''; el.append(im); }
-    else { el.append(document.createElement('span')); }
-    const del = document.createElement('div'); del.className = 'h del'; del.textContent = '×';
-    const rs = document.createElement('div'); rs.className = 'h rs'; rs.textContent = '⤡';
-    el.append(del, rs);
-    if (it.type === 'text') { const ed = document.createElement('div'); ed.className = 'h ed'; ed.textContent = '✎'; el.append(ed); ed.addEventListener('pointerdown', (e) => { e.stopPropagation(); editText(it); }); }
-    it.el = el;
-    pages[it.page].layer.append(el);
+  function addItem(props, isNew = true) {
+    const it = { ...props, id: nextId++ };
+    const node = el('div', 'item ' + it.type);
+    if (it.type === 'sig') { const im = el('img'); im.src = it.src; im.alt = ''; node.append(im); }
+    else node.append(el('span'));
+    const del = el('div', 'h del', '×');
+    const rs = el('div', 'h rs', '⤡');
+    node.append(del, rs);
+    if (it.type === 'text') {
+      const ed = el('div', 'h ed', '✎');
+      ed.addEventListener('pointerdown', (e) => { e.stopPropagation(); editText(it); });
+      node.append(ed);
+    }
+    it.el = node;
+    pages[it.page].layer.append(node);
     items.push(it);
     layoutItem(it);
     bindDrag(it, del, rs);
-    select(it);
+    if (isNew) { select(it); scheduleSave(); }
   }
 
   function layoutItem(it) {
@@ -310,12 +459,13 @@
     const t = prompt('Edit text:', it.text);
     if (t === null) return;
     if (!t.trim()) { removeItem(it); return; }
-    it.text = t; layoutItem(it);
+    it.text = t; layoutItem(it); scheduleSave();
   }
 
   function removeItem(it) {
     it.el.remove(); items = items.filter((x) => x !== it);
     if (selected === it) selected = null;
+    scheduleSave();
   }
 
   function select(it) {
@@ -349,7 +499,8 @@
         it.el.removeEventListener('pointermove', move);
         it.el.removeEventListener('pointerup', up);
         it.el.removeEventListener('pointercancel', up);
-        if (!moved && wasSelected && it.type === 'text') editText(it);
+        if (moved) scheduleSave();
+        else if (wasSelected && it.type === 'text') editText(it);
       };
       it.el.addEventListener('pointermove', move);
       it.el.addEventListener('pointerup', up);
@@ -373,7 +524,7 @@
         }
         layoutItem(it);
       };
-      const up = () => { rs.removeEventListener('pointermove', move); rs.removeEventListener('pointerup', up); rs.removeEventListener('pointercancel', up); };
+      const up = () => { rs.removeEventListener('pointermove', move); rs.removeEventListener('pointerup', up); rs.removeEventListener('pointercancel', up); scheduleSave(); };
       rs.addEventListener('pointermove', move); rs.addEventListener('pointerup', up); rs.addEventListener('pointercancel', up);
     });
   }
@@ -389,11 +540,26 @@
     return { L, T, size: it.fs * pg.w, lines: it.text.split('\n') };
   }
 
-  $('edBack').onclick = () => {
-    if (items.length && !confirm('Close without exporting? Your changes will be lost.')) return;
-    pdfBytes = null; pages = []; items = []; $('pages').innerHTML = '';
-    show('home'); refreshSigLists();
-  };
+  async function closeEditor() {
+    await saveNow();
+    pdfBytes = null; pages = []; items = []; docId = null; selected = null;
+    $('pages').innerHTML = '';
+    show('home');
+  }
+  $('edBack').onclick = closeEditor;
+
+  // ---------- phone Back button ----------
+  window.addEventListener('popstate', () => {
+    if (!$('picker').hidden) $('picker').hidden = true;
+    else if (!$('sheet').hidden) $('sheet').hidden = true;
+    else {
+      const cur = currentScreen();
+      if (cur === 'sigScreen') leavePad();
+      else if (cur === 'editor') closeEditor();
+      else if (cur !== 'home') show('home');
+    }
+    if (currentScreen() !== 'home' && !history.state) history.pushState({ qs: 1 }, '');
+  });
 
   // ---------- export PDF ----------
   const safeText = (s) => s.replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
@@ -440,6 +606,7 @@
     select(null); busy('Creating PDF…');
     try {
       const out = await buildPdf();
+      saveNow({ exported: Date.now() });
       openSheet([new File([out], baseName() + '-signed.pdf', { type: 'application/pdf' })], 'PDF ready');
     } catch (err) { console.error(err); toast('PDF export failed: ' + (err.message || err)); }
     finally { busy(''); }
@@ -457,7 +624,7 @@
         busy(`Creating image ${i + 1} of ${pages.length}…`);
         const pg = pages[i];
         const vp = pg.pdfPage.getViewport({ scale: S });
-        const c = document.createElement('canvas');
+        const c = el('canvas');
         c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
         const ctx = c.getContext('2d');
         ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
@@ -477,6 +644,7 @@
         const suffix = pages.length > 1 ? `-p${i + 1}` : '';
         files.push(new File([blob], `${baseName()}-signed${suffix}.jpg`, { type: 'image/jpeg' }));
       }
+      saveNow({ exported: Date.now() });
       openSheet(files, files.length > 1 ? `${files.length} JPEGs ready` : 'JPEG ready');
     } catch (err) { console.error(err); toast('JPEG export failed'); }
     finally { busy(''); }
@@ -496,7 +664,7 @@
   };
   $('sheetSave').onclick = () => {
     exportFiles.forEach((f, i) => setTimeout(() => {
-      const a = document.createElement('a');
+      const a = el('a');
       a.href = URL.createObjectURL(f); a.download = f.name;
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -506,6 +674,6 @@
 
   // ---------- start ----------
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  refreshSigLists();
+  purgeTrash().then(refreshHome);
   loadShared();
 })();

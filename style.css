@@ -34,6 +34,13 @@ button:active { transform: scale(0.98); }
 .sig-card .acts button { flex: 1; padding: 8px; font-size: 14px; }
 .sig-card .acts .danger { color: #dc2626; }
 button.sig-card { width: 100%; text-align: left; }
+h2.section { font-size: 17px; margin: 10px 0 2px; }
+#recentWrap p { margin: 0 0 10px; }
+.doc-card { display: flex; align-items: stretch; gap: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 6px; }
+.doc-info { flex: 1; text-align: left; border: none; padding: 8px; min-width: 0; }
+.doc-info .name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-btn { padding: 8px 14px; font-size: 18px; }
+.danger-btn { color: #dc2626; }
 .name-wrap { padding: 12px 16px 0; }
 #sigName { width: 100%; font: inherit; font-size: 16px; padding: 12px; border: 1px solid #cbd5e1; border-radius: 10px; }
 .sheet-card { max-height: 85vh; overflow-y: auto; }

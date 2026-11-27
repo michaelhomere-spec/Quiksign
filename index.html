@@ -18,7 +18,27 @@
       <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
       <button id="sigListBtn" class="big">My signatures</button>
       <div id="homeSigs" class="sig-list"></div>
+      <div id="recentWrap" hidden>
+        <h2 class="section">Recent documents</h2>
+        <p class="muted small">Your work saves automatically. Tap a document to keep going.</p>
+        <div id="recentList" class="sig-list"></div>
+      </div>
+      <button id="trashBtn">Trash</button>
       <p class="muted small">Tip: install this app (Chrome menu → Install app), then share any PDF to "Quick Sign".</p>
+    </div>
+  </section>
+
+  <!-- Trash -->
+  <section id="trash" class="screen" hidden>
+    <header class="bar">
+      <button id="trashBack" class="ghost">‹ Back</button>
+      <h1>Trash</h1>
+      <span></span>
+    </header>
+    <div class="home-body">
+      <p class="muted small">Deleted documents and signatures stay here for 30 days.</p>
+      <div id="trashList" class="sig-list"></div>
+      <button id="emptyTrash" class="danger-btn">Empty trash</button>
     </div>
   </section>
 
