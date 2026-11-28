@@ -260,7 +260,7 @@
   $('connectBack').onclick = () => show('home');
   $('cSave').onclick = async () => {
     const url = $('cUrl').value.trim(), token = $('cToken').value.trim();
-    if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { toast('That does not look like an Apps Script Web app URL'); return; }
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { toast('Wrong link. Paste the Web app URL: it starts with https://script.google.com/macros/s/ and ends in /exec', 5000); return; }
     if (!token) { toast('Key is missing — open the link from your setup email'); return; }
     busy('Connecting…');
     try {
