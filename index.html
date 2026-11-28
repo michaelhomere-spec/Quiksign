@@ -12,20 +12,50 @@
 <body>
   <!-- Home -->
   <section id="home" class="screen">
-    <header class="bar"><h1>PDF Quick Sign</h1></header>
-    <div class="home-body">
-      <button id="openBtn" class="big primary">Open PDF</button>
-      <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
-      <button id="inboxBtn" class="big">📥 Inbox</button>
-      <button id="sigListBtn" class="big">My signatures</button>
-      <div id="homeSigs" class="sig-list"></div>
-      <div id="recentWrap" hidden>
-        <h2 class="section">Recent documents</h2>
-        <p class="muted small">Your work saves automatically. Tap a document to keep going.</p>
-        <div id="recentList" class="sig-list"></div>
+    <header class="home-head">
+      <div>
+        <h1>Quick Sign</h1>
+        <p>Sign, fill and send PDFs</p>
       </div>
-      <button id="trashBtn">Trash</button>
-      <p class="muted small">Tip: install this app (Chrome menu → Install app), then share any PDF to "Quick Sign".</p>
+      <button id="trashBtn" class="icon-round" aria-label="Trash">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+        <span id="trashCount" class="count" hidden></span>
+      </button>
+    </header>
+    <div class="home-body">
+      <button id="openBtn" class="hero">
+        <span class="hero-ic"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+        <span class="hero-text"><b>Open a PDF</b><small>From your phone, Drive or email</small></span>
+      </button>
+      <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+
+      <div class="tiles">
+        <button id="inboxBtn" class="tile">
+          <span class="tile-ic"><svg viewBox="0 0 24 24"><path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5.5 5h13L21 13v6H3v-6z"/></svg></span>
+          <b>Inbox</b><small id="inboxSub">Connect</small>
+          <span id="inboxBadge" class="count" hidden></span>
+        </button>
+        <button id="sigListBtn" class="tile">
+          <span class="tile-ic"><svg viewBox="0 0 24 24"><path d="M3 17c3 0 4-8 6-8s0 7 2 7 2-4 4-4 2 3 6 3"/><path d="M3 21h18"/></svg></span>
+          <b>Signatures</b><small id="sigSub">Add one</small>
+        </button>
+      </div>
+
+      <div id="waitingWrap" hidden>
+        <h2 class="section">Waiting for you</h2>
+        <div id="waitingList" class="rows"></div>
+      </div>
+
+      <div id="recentWrap" hidden>
+        <h2 class="section">Recent</h2>
+        <div id="recentList" class="rows"></div>
+        <button id="recentMore" class="link-btn" hidden>Show all</button>
+      </div>
+
+      <div id="emptyHome" class="empty" hidden>
+        <p><b>No documents yet</b></p>
+        <p class="muted small">Open a PDF above, or share one to Quick Sign from any app.</p>
+      </div>
     </div>
   </section>
 

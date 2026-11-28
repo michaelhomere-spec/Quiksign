@@ -166,14 +166,41 @@
     return card;
   }
 
+  // Simple line icons (SVG) used on the home screen
+  const ICONS = {
+    file: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
+    trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
+    mail: '<svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>'
+  };
+  const icon = (name, cls = 'ic') => { const s = el('span', cls); s.innerHTML = ICONS[name]; return s; };
+  let showAllRecent = false;
+
   function refreshSigLists() {
     const sigs = getSigs();
-    const home = $('homeSigs'); home.innerHTML = '';
-    sigs.forEach((s) => { const c = sigCard(s, false); c.onclick = () => { refreshSigLists(); show('sigList'); }; home.append(c); });
     const list = $('sigItems'); list.innerHTML = '';
     if (!sigs.length) list.append(el('p', 'muted center', 'No signatures yet.'));
     sigs.forEach((s) => list.append(sigCard(s, true)));
-    $('sigListBtn').textContent = sigs.length ? `My signatures (${sigs.length})` : 'My signatures';
+    $('sigSub').textContent = sigs.length ? `${sigs.length} saved` : 'Add one';
+  }
+
+  function docRow(d) {
+    const row = el('div', 'drow');
+    const main = el('button', 'row-main');
+    const text = el('span', 'row-text');
+    const meta = el('small');
+    let pill;
+    if (d.completed) pill = el('span', 'pill green', 'Sent back');
+    else if (d.exported) pill = el('span', 'pill gray', 'Exported');
+    else pill = el('span', 'pill blue', 'Draft');
+    meta.append(pill, document.createTextNode(' ' + when(d.updated)));
+    text.append(el('b', null, d.name.replace(/\.pdf$/i, '')), meta);
+    main.append(icon('file', 'row-ic'), text);
+    main.onclick = () => resumeDoc(d.id);
+    const del = el('button', 'row-del'); del.innerHTML = ICONS.trash;
+    del.setAttribute('aria-label', 'Move to Trash');
+    del.onclick = async () => { d.deletedAt = Date.now(); await DB.put(d); toast('Moved to Trash'); refreshHome(); };
+    row.append(main, del);
+    return row;
   }
 
   async function refreshHome() {
@@ -184,31 +211,39 @@
     const trashCount = docs.filter((d) => d.deletedAt).length + getSigTrash().length;
     const box = $('recentList'); box.innerHTML = '';
     $('recentWrap').hidden = !live.length;
-    for (const d of live) {
-      const card = el('div', 'doc-card');
-      const n = (d.items || []).length + (d.inks || []).length;
-      const info = el('button', 'doc-info');
-      info.append(el('div', 'name', d.name), el('div', 'muted small', `Edited ${when(d.updated)} · ${n} item${n === 1 ? '' : 's'}${d.completed ? ' · ✓ Sent back' : d.exported ? ' · Exported' : ''}`));
-      info.onclick = () => resumeDoc(d.id);
-      const del = btn('🗑', async () => {
-        d.deletedAt = Date.now(); await DB.put(d); toast(`"${d.name}" moved to Trash`); refreshHome();
-      }, 'icon-btn');
-      del.setAttribute('aria-label', 'Move to Trash');
-      card.append(info, del);
-      box.append(card);
-    }
-    $('trashBtn').textContent = trashCount ? `Trash (${trashCount})` : 'Trash';
+    const shown = showAllRecent ? live : live.slice(0, 5);
+    shown.forEach((d) => box.append(docRow(d)));
+    $('recentMore').hidden = live.length <= 5;
+    $('recentMore').textContent = showAllRecent ? 'Show less' : `Show all (${live.length})`;
+    $('trashCount').hidden = !trashCount;
+    $('trashCount').textContent = trashCount;
+    $('emptyHome').hidden = !!live.length;
     refreshInboxCount();
   }
+  $('recentMore').onclick = () => { showAllRecent = !showAllRecent; refreshHome(); };
 
   async function refreshInboxCount() {
-    const b = $('inboxBtn');
-    if (!getInbox()) { b.textContent = '📥 Inbox'; return; }
+    const sub = $('inboxSub'), badge = $('inboxBadge'), wrap = $('waitingWrap'), list = $('waitingList');
+    if (!getInbox()) { sub.textContent = 'Connect'; badge.hidden = true; wrap.hidden = true; return; }
     try {
       const { items } = await api('list');
-      b.textContent = '📥 Inbox';
-      if (items.length) { const n = el('span', 'badge', String(items.length)); b.append(n); }
-    } catch (e) { /* offline or not reachable: leave as is */ }
+      sub.textContent = items.length ? `${items.length} waiting` : 'All caught up';
+      badge.hidden = !items.length; badge.textContent = items.length;
+      list.innerHTML = '';
+      wrap.hidden = !items.length;
+      for (const it of items.slice(0, 5)) {
+        const row = el('div', 'drow');
+        const main = el('button', 'row-main');
+        const text = el('span', 'row-text');
+        const meta = el('small');
+        meta.append(el('span', 'pill orange', 'Needs signature'), document.createTextNode(' From ' + shortFrom(it.from)));
+        text.append(el('b', null, (it.subject || it.name).replace(/^\s*QuickSign:\s*/i, '')), meta);
+        main.append(icon('mail', 'row-ic orange'), text);
+        main.onclick = () => openInboxItem(it);
+        row.append(main);
+        list.append(row);
+      }
+    } catch (e) { sub.textContent = 'Offline'; }
   }
 
   // ---------- Inbox screens ----------
