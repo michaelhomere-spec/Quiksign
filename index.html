@@ -16,6 +16,7 @@
     <div class="home-body">
       <button id="openBtn" class="big primary">Open PDF</button>
       <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+      <button id="inboxBtn" class="big">📥 Inbox</button>
       <button id="sigListBtn" class="big">My signatures</button>
       <div id="homeSigs" class="sig-list"></div>
       <div id="recentWrap" hidden>
@@ -25,6 +26,36 @@
       </div>
       <button id="trashBtn">Trash</button>
       <p class="muted small">Tip: install this app (Chrome menu → Install app), then share any PDF to "Quick Sign".</p>
+    </div>
+  </section>
+
+  <!-- Inbox -->
+  <section id="inbox" class="screen" hidden>
+    <header class="bar">
+      <button id="inboxBack" class="ghost">‹ Back</button>
+      <h1>Inbox</h1>
+      <button id="inboxRefresh" class="ghost right">↻</button>
+    </header>
+    <div class="home-body">
+      <p class="muted small">PDFs emailed to you with "QuickSign" in the subject. Tap one to sign it, then tap Complete to send it back.</p>
+      <div id="inboxList" class="sig-list"></div>
+      <button id="inboxSettings" class="ghost small">Inbox connection settings</button>
+    </div>
+  </section>
+
+  <!-- Connect inbox -->
+  <section id="connect" class="screen" hidden>
+    <header class="bar">
+      <button id="connectBack" class="ghost">‹ Back</button>
+      <h1>Connect Inbox</h1>
+      <span></span>
+    </header>
+    <div class="home-body">
+      <p class="muted small">Paste the Web app URL from your Apps Script "Deploy" window (it ends in /exec). The key fills in automatically when you open the link from your setup email.</p>
+      <label class="fld">Web app URL<input id="cUrl" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <label class="fld">Key<input id="cToken" type="text" autocomplete="off"></label>
+      <button id="cSave" class="big primary">Connect</button>
+      <button id="cRemove" class="ghost small danger-btn">Disconnect</button>
     </div>
   </section>
 
@@ -78,7 +109,8 @@
     <header class="bar">
       <button id="edBack" class="ghost">‹ Close</button>
       <h1 id="docName">Document</h1>
-      <span></span>
+      <button id="edComplete" class="complete" hidden>✓ Complete</button>
+      <span id="edSpacer"></span>
     </header>
     <div id="pages" class="pages"></div>
     <div id="drawBar" class="drawbar" hidden>

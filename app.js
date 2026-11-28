@@ -25,6 +25,7 @@
   let inks = [];            // freehand strokes: { page, color, w, pts: [[x, y], ...] }  (PDF points, as displayed)
   let drawMode = false;
   let penColor = '#000000', penWidth = 2.5;
+  let docInbox = null;      // { id, subject, from } when the open document came from the Inbox
 
   // ---------- small helpers ----------
   const currentScreen = () => { const s = document.querySelector('.screen:not([hidden])'); return s ? s.id : 'home'; };
@@ -67,6 +68,29 @@
   const saveSigs = (l) => writeJSON(SIGS_KEY, l);
   const getSigTrash = () => readJSON(SIG_TRASH_KEY) || [];
   const saveSigTrash = (l) => writeJSON(SIG_TRASH_KEY, l);
+
+  // ---------- Inbox connection (Apps Script web app in your Gmail) ----------
+  const INBOX_KEY = 'qs.inbox';
+  const getInbox = () => readJSON(INBOX_KEY);
+  const toB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const fromB64 = (b) => { const s = atob(b); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+  async function api(action, params = {}, cfg = getInbox()) {
+    if (!cfg) throw new Error('Inbox not connected');
+    const q = new URLSearchParams({ action, token: cfg.token, ...params });
+    const res = await fetch(cfg.url + '?' + q.toString());
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'Inbox error');
+    return j;
+  }
+  async function apiPost(body) {
+    const cfg = getInbox();
+    if (!cfg) throw new Error('Inbox not connected');
+    const res = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: cfg.token }) });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'Inbox error');
+    return j;
+  }
+  const shortFrom = (f) => (f || '').replace(/<.*>/, '').replace(/"/g, '').trim() || f || '';
 
   // ---------- storage: documents (IndexedDB) ----------
   const DB = (() => {
@@ -164,7 +188,7 @@
       const card = el('div', 'doc-card');
       const n = (d.items || []).length + (d.inks || []).length;
       const info = el('button', 'doc-info');
-      info.append(el('div', 'name', d.name), el('div', 'muted small', `Edited ${when(d.updated)} · ${n} item${n === 1 ? '' : 's'}${d.exported ? ' · Exported' : ''}`));
+      info.append(el('div', 'name', d.name), el('div', 'muted small', `Edited ${when(d.updated)} · ${n} item${n === 1 ? '' : 's'}${d.completed ? ' · ✓ Sent back' : d.exported ? ' · Exported' : ''}`));
       info.onclick = () => resumeDoc(d.id);
       const del = btn('🗑', async () => {
         d.deletedAt = Date.now(); await DB.put(d); toast(`"${d.name}" moved to Trash`); refreshHome();
@@ -174,7 +198,83 @@
       box.append(card);
     }
     $('trashBtn').textContent = trashCount ? `Trash (${trashCount})` : 'Trash';
+    refreshInboxCount();
   }
+
+  async function refreshInboxCount() {
+    const b = $('inboxBtn');
+    if (!getInbox()) { b.textContent = '📥 Inbox'; return; }
+    try {
+      const { items } = await api('list');
+      b.textContent = '📥 Inbox';
+      if (items.length) { const n = el('span', 'badge', String(items.length)); b.append(n); }
+    } catch (e) { /* offline or not reachable: leave as is */ }
+  }
+
+  // ---------- Inbox screens ----------
+  async function refreshInboxList() {
+    const box = $('inboxList'); box.innerHTML = '';
+    box.append(el('p', 'muted center', 'Checking your email…'));
+    try {
+      const { items } = await api('list');
+      box.innerHTML = '';
+      if (!items.length) { box.append(el('p', 'muted center', 'Nothing waiting to be signed.')); return; }
+      for (const it of items) {
+        const b = el('button', 'sig-card inbox-item');
+        b.append(el('div', 'name', '📄 ' + it.name), el('div', 'meta', it.subject), el('div', 'meta', `From ${shortFrom(it.from)} · ${when(it.date)}`));
+        b.onclick = () => openInboxItem(it);
+        box.append(b);
+      }
+    } catch (e) {
+      box.innerHTML = '';
+      box.append(el('p', 'muted center', 'Could not reach your Inbox: ' + e.message));
+    }
+  }
+
+  async function openInboxItem(it) {
+    // Keep going on a document you already started from this email.
+    try {
+      const existing = (await DB.all()).find((d) => d.inbox && d.inbox.id === it.id && !d.deletedAt);
+      if (existing) { resumeDoc(existing.id); return; }
+    } catch (e) { /* ignore */ }
+    busy('Downloading…');
+    try {
+      const j = await api('get', { id: it.id });
+      busy('');
+      await openPdf(fromB64(j.data), j.name, null, { id: it.id, subject: j.subject, from: j.from });
+    } catch (e) { busy(''); toast('Could not download: ' + e.message, 4000); }
+  }
+
+  function openConnect(token) {
+    const cfg = getInbox() || {};
+    $('cUrl').value = cfg.url || '';
+    $('cToken').value = token || cfg.token || '';
+    $('cRemove').hidden = !getInbox();
+    show('connect');
+  }
+
+  $('inboxBtn').onclick = () => { if (!getInbox()) { openConnect(); return; } show('inbox'); refreshInboxList(); };
+  $('inboxBack').onclick = () => show('home');
+  $('inboxRefresh').onclick = refreshInboxList;
+  $('inboxSettings').onclick = () => openConnect();
+  $('connectBack').onclick = () => show('home');
+  $('cSave').onclick = async () => {
+    const url = $('cUrl').value.trim(), token = $('cToken').value.trim();
+    if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { toast('That does not look like an Apps Script Web app URL'); return; }
+    if (!token) { toast('Key is missing — open the link from your setup email'); return; }
+    busy('Connecting…');
+    try {
+      const j = await api('ping', {}, { url, token });
+      writeJSON(INBOX_KEY, { url, token });
+      busy(''); toast('Inbox connected: ' + j.email, 3500);
+      show('inbox'); refreshInboxList();
+    } catch (e) { busy(''); toast('Could not connect: ' + e.message, 4000); }
+  };
+  $('cRemove').onclick = () => {
+    if (!confirm('Disconnect the Inbox on this phone?')) return;
+    try { localStorage.removeItem(INBOX_KEY); } catch (e) { /* ignore */ }
+    toast('Inbox disconnected'); show('home');
+  };
 
   // ---------- trash ----------
   async function refreshTrash() {
@@ -320,11 +420,13 @@
 
   // ---------- open & render PDF ----------
   // saved: an existing document record to resume (with its items); otherwise a new one is created.
-  async function openPdf(bytes, name, saved) {
+  async function openPdf(bytes, name, saved, inboxMeta = null) {
     busy('Opening PDF…');
     try {
       pdfBytes = bytes; fileName = name || 'document.pdf';
       items = []; inks = []; selected = null; pages = []; docId = null;
+      docInbox = saved ? (saved.inbox || null) : inboxMeta;
+      $('edComplete').hidden = !docInbox; $('edSpacer').hidden = !!docInbox;
       exitDraw();
       $('docName').textContent = fileName;
       const container = $('pages'); container.innerHTML = '';
@@ -360,7 +462,9 @@
       } else {
         const id = 'd' + Date.now();
         try {
-          await DB.put({ id, name: fileName, pdf: new Blob([bytes], { type: 'application/pdf' }), items: [], created: Date.now(), updated: Date.now() });
+          const rec = { id, name: fileName, pdf: new Blob([bytes], { type: 'application/pdf' }), items: [], created: Date.now(), updated: Date.now() };
+          if (inboxMeta) rec.inbox = inboxMeta;
+          await DB.put(rec);
           docId = id;
         } catch (e) { console.error(e); toast('Auto-save unavailable on this device'); }
       }
@@ -641,7 +745,7 @@
   async function closeEditor() {
     await saveNow();
     exitDraw();
-    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null;
+    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null;
     $('pages').innerHTML = '';
     show('home');
   }
@@ -770,6 +874,22 @@
     finally { busy(''); }
   };
 
+  // ---------- Complete: send the signed PDF back on the same email thread ----------
+  $('edComplete').onclick = async () => {
+    if (!pdfBytes || !docInbox) return;
+    exitDraw(); select(null);
+    if (!items.length && !inks.length && !confirm('Nothing has been added yet. Send it back anyway?')) return;
+    if (!confirm(`Send the signed PDF back to ${shortFrom(docInbox.from)}?`)) return;
+    busy('Sending back…');
+    try {
+      const out = await buildPdf();
+      const j = await apiPost({ action: 'complete', id: docInbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out) });
+      await saveNow({ completed: Date.now(), exported: Date.now() });
+      busy(''); toast('Sent back to ' + shortFrom(j.to) + ' ✓', 3500);
+      closeEditor();
+    } catch (e) { busy(''); toast('Could not send: ' + e.message, 5000); }
+  };
+
   // ---------- share / save sheet ----------
   function openSheet(files, msg) {
     exportFiles = files;
@@ -795,5 +915,13 @@
   // ---------- start ----------
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   purgeTrash().then(refreshHome);
-  loadShared();
+  function checkConnectLink() {
+    const m = location.hash.match(/^#connect=([A-Za-z0-9]+)$/);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname);
+    openConnect(m[1]);
+    return true;
+  }
+  window.addEventListener('hashchange', checkConnectLink);
+  if (!checkConnectLink()) loadShared();
 })();

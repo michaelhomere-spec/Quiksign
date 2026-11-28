@@ -33,3 +33,13 @@ GitHub Pages: Settings → Pages → Source: *Deploy from a branch* → `main` /
 ## Notes
 - Added text uses Helvetica, so it only supports Latin characters in the PDF export.
 - Clearing Chrome's site data for this app deletes the saved signatures. Draw them again under "My signatures".
+
+## Inbox (DocuSign-style signing requests)
+An assistant (or anyone) emails a PDF to your Gmail with **QuickSign** in the subject. It shows up under **📥 Inbox** in the app. Sign it, tap **✓ Complete**, and the signed PDF is sent back as a reply on the same email thread.
+
+Set up once with `apps-script/QuickSignInbox.gs`:
+1. Create a new Apps Script project at script.google.com, paste the file, save.
+2. Deploy → New deployment → Web app. Execute as **Me**, access **Anyone**. Copy the Web app URL.
+3. Run `setup()`. It emails you a connect link. Open it on your phone and paste the Web app URL.
+
+Optional: `sendTestRequest()` emails you a sample document, and `testList()` logs what's waiting.

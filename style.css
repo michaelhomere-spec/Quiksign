@@ -9,7 +9,7 @@ body {
 .screen { min-height: 100%; display: flex; flex-direction: column; }
 .bar {
   position: sticky; top: 0; z-index: 10;
-  display: grid; grid-template-columns: 80px 1fr 80px; align-items: center;
+  display: grid; grid-template-columns: 80px 1fr minmax(80px, auto); align-items: center;
   background: #1d4ed8; color: #fff; padding: 12px 10px; padding-top: max(12px, env(safe-area-inset-top));
 }
 .bar h1 { font-size: 17px; margin: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -102,3 +102,11 @@ h2.section { font-size: 17px; margin: 10px 0 2px; }
 .size.on { border: 2px solid #1d4ed8; }
 .drawacts { display: flex; gap: 10px; margin-top: 10px; }
 .drawacts button { flex: 1; }
+
+.bar .right { text-align: right; font-size: 22px; }
+.bar .complete { background: #16a34a; border-color: #16a34a; color: #fff; padding: 8px 6px; font-size: 14px; font-weight: 600; }
+.fld { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: #334155; }
+.fld input { font: inherit; font-size: 15px; padding: 12px; border: 1px solid #cbd5e1; border-radius: 10px; }
+.inbox-item .meta { font-size: 13px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { display: inline-block; background: #dc2626; color: #fff; border-radius: 999px; padding: 0 8px; font-size: 14px; margin-left: 6px; }
