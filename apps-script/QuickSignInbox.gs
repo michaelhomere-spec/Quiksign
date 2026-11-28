@@ -1,5 +1,5 @@
 /**
- * Quick Sign Inbox — Google Apps Script (runs in michaelhomere@gmail.com)
+ * Quick Sign Inbox — Google Apps Script (runs in your own Gmail account)
  *
  * What it does:
  *   - Finds emails whose subject contains "QuickSign" and that have a PDF attached.
