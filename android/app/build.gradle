@@ -86,7 +86,7 @@ android {
 
         
             // The data for the app to support web share target.
-            resValue "string", "shareTarget", '{\\"action\\":\\"https://michaelhomere-spec.github.io/Quiksign/share-target\\",\\"method\\":\\"POST\\",\\"enctype\\":\\"multipart/form-data\\",\\"params\\":{\\"files\\":[{\\"name\\":\\"file\\",\\"accept\\":[\\"application/pdf\\",\\".pdf\\"]}]}}'
+            resValue "string", "shareTarget", '{\\"action\\":\\"https://michaelhomere-spec.github.io/Quiksign/share-target\\",\\"method\\":\\"POST\\",\\"enctype\\":\\"multipart/form-data\\",\\"params\\":{\\"files\\":[{\\"name\\":\\"file\\",\\"accept\\":[\\"application/pdf\\"]}]}}'
         
 
         // The hostname is used when building the intent-filter, so the TWA is able to

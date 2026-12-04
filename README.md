@@ -23,11 +23,12 @@ It's an installable web app (PWA). No server, no account: everything runs on the
 
 ## Open with (Android app)
 Chrome on Android cannot put an installed web app on the **Open with** list. The Android app in `android/` (Google's Bubblewrap, a Trusted Web Activity) can: tap a PDF in Gmail or Downloads → **Open with** → **Quick Sign**, and it opens ready to sign.
-- Install: https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk (built by `.github/workflows/android-app.yml` when `android/` changes).
+- Install: https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk (built by `.github/workflows/android-app.yml`, run by hand from the Actions tab).
 - It opens this site in Chrome, so saved signatures carry over.
 - Chrome hands it the PDF only once the site is verified: `https://michaelhomere-spec.github.io/.well-known/assetlinks.json` must list the app's key fingerprint (in each release's notes). That file lives in the `michaelhomere-spec.github.io` repo, with a `.nojekyll` so GitHub Pages serves `.well-known`.
 - Each build makes a new key (none is stored): uninstall the old app first, and add the new fingerprint.
 - Regenerate `android/` with Bubblewrap (`@bubblewrap/core`) after changing `manifest.json`.
+- After regenerating, take `.pdf` out of the share filter's types (`twa-manifest.json`, `app/build.gradle`, `AndroidManifest.xml`): Bubblewrap copies it from `share_target`, and Android refuses to install an app with a file type that has no slash. The build checks for it.
 
 ## Hosting
 GitHub Pages: Settings → Pages → Source: *Deploy from a branch* → `main` / `(root)`.

@@ -152,7 +152,6 @@
                     
                         <data android:mimeType="application/pdf" />
                     
-                        <data android:mimeType=".pdf" />
                     
                 </intent-filter>
             
