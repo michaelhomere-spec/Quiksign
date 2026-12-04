@@ -12,12 +12,14 @@
 # https://michaelhomere-spec.github.io/.well-known/assetlinks.json. Without that
 # file Chrome will not hand the PDF to the page.
 #
+# Run by hand only (Actions -> Android app -> Run workflow). A build on every
+# merge would make a new key each time and become "latest", so a reinstall from
+# the link would no longer match assetlinks.json and Open with would stop
+# handing over the PDF, with nothing saying why.
+#
 # Install link: https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk
 name: Android app
 on:
-  push:
-    branches: [main]
-    paths: ['android/**', '.github/workflows/android-app.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -35,6 +37,23 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
+      # Android refuses to install an app whose manifest has a file type with no
+      # slash ("Can't install app: There's a problem with the app file"). The
+      # first build did: Bubblewrap copied ".pdf" from manifest.json's
+      # share_target into the Share filter (2026-12-04). Read the BUILT manifest.
+      - name: Check every file type in the app manifest
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$IN" > manifest.txt
+          grep -o ':mimeType([^)]*)="[^"]*"' manifest.txt | sed 's/.*="//; s/"$//' > types.txt
+          cat types.txt
+          test -s types.txt
+          if grep -v '^[^/][^/]*/..*$' types.txt; then
+            echo "A file type above has no slash; Android would refuse to install the app." >&2
+            exit 1
+          fi
       - name: Sign it with a key made for this build
         run: |
           set -euo pipefail
