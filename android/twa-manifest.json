@@ -1,0 +1,70 @@
+{
+  "packageId": "com.sotrel.quicksign",
+  "host": "michaelhomere-spec.github.io",
+  "name": "PDF Quick Sign",
+  "launcherName": "Quick Sign",
+  "display": "standalone",
+  "themeColor": "#1D4ED8",
+  "themeColorDark": "#000000",
+  "navigationColor": "#000000",
+  "navigationColorDark": "#000000",
+  "navigationDividerColor": "#000000",
+  "navigationDividerColorDark": "#000000",
+  "backgroundColor": "#F1F5F9",
+  "enableNotifications": true,
+  "startUrl": "/Quiksign/",
+  "iconUrl": "https://michaelhomere-spec.github.io/Quiksign/icons/icon-512.png",
+  "maskableIconUrl": "https://michaelhomere-spec.github.io/Quiksign/icons/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./quicksign.keystore",
+    "alias": "quicksign"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "unknown",
+  "webManifestUrl": "https://michaelhomere-spec.github.io/Quiksign/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://michaelhomere-spec.github.io/Quiksign/",
+  "minSdkVersion": 24,
+  "shareTarget": {
+    "action": "https://michaelhomere-spec.github.io/Quiksign/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        {
+          "name": "file",
+          "accept": [
+            "application/pdf",
+            ".pdf"
+          ]
+        }
+      ]
+    }
+  },
+  "orientation": "default",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [
+    {
+      "actionUrl": "https://michaelhomere-spec.github.io/Quiksign/",
+      "mimeTypes": [
+        "application/pdf"
+      ]
+    }
+  ],
+  "launchHandlerClientMode": "",
+  "displayOverride": [],
+  "appVersion": "1.0.0"
+}

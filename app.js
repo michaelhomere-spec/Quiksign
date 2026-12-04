@@ -959,4 +959,18 @@
   }
   window.addEventListener('hashchange', checkConnectLink);
   if (!checkConnectLink()) loadShared();
+
+  // "Open with" Quick Sign (2026-12-04): Android's Open with list hands the
+  // PDF to the Quick Sign app (android/), and Chrome passes it here. Same
+  // opening path as a shared PDF. Absent on browsers without file handling.
+  if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'function') {
+    window.launchQueue.setConsumer(async (params) => {
+      const handle = params && params.files && params.files[0];
+      if (!handle) return;
+      try {
+        const file = await handle.getFile();
+        openPdf(new Uint8Array(await file.arrayBuffer()), file.name);
+      } catch (err) { console.error(err); toast('Could not open that PDF'); }
+    });
+  }
 })();

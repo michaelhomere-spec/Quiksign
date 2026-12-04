@@ -1,5 +1,5 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
-const VERSION = 'v8';
+const VERSION = 'v9';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
