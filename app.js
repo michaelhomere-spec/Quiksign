@@ -26,6 +26,9 @@
   let drawMode = false;
   let penColor = '#000000', penWidth = 2.5;
   let docInbox = null;      // { id, subject, from } when the open document came from the Inbox
+  // Watermark and page numbers: settings on the document, drawn only when exporting, so
+  // they can be changed or removed any time. { wm: {text,color,opacity,size,diagonal}, pn: {pos,fmt,start} }
+  let settings = { wm: null, pn: null };
 
   // ---------- small helpers ----------
   const currentScreen = () => { const s = document.querySelector('.screen:not([hidden])'); return s ? s.id : 'home'; };
@@ -48,6 +51,8 @@
   const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const btn = (label, fn, cls) => { const b = el('button', cls, label); b.onclick = fn; return b; };
+  // The internal API tools.js uses (page tools, OCR, scanning, QR...). Filled in at the end.
+  const QS = window.QS = { hooks: {} };
 
   // ---------- storage: signatures ----------
   const readJSON = (k) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : null; } catch (e) { return null; } };
@@ -119,7 +124,7 @@
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs });
+  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir });
   let saveTimer = null;
   const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
   async function saveNow(extra) {
@@ -129,6 +134,7 @@
       const d = await DB.get(docId);
       if (!d) return;
       d.items = items.map(serial); d.inks = inks; d.updated = Date.now();
+      d.wm = settings.wm || null; d.pn = settings.pn || null;
       if (extra) Object.assign(d, extra);
       await DB.put(d);
     } catch (e) { console.error(e); }
@@ -457,16 +463,31 @@
   // saved: an existing document record to resume (with its items); otherwise a new one is created.
   async function openPdf(bytes, name, saved, inboxMeta = null) {
     busy('Opening PDF…');
+    // A password-protected PDF: ask for the password and open an unlocked copy
+    // (pdf-lib, which writes the export, cannot read a locked file).
+    let doc;
+    try { doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise; }
+    catch (err) {
+      busy('');
+      if (err && err.name === 'PasswordException' && QS.hooks.unlock) {
+        const open = await QS.hooks.unlock(bytes, name);
+        if (open) return openPdf(open, name, saved, inboxMeta);
+        return;
+      }
+      console.error(err); toast('Could not open this PDF'); show('home');
+      return;
+    }
     try {
       pdfBytes = bytes; fileName = name || 'document.pdf';
       items = []; inks = []; selected = null; pages = []; docId = null;
+      settings = { wm: (saved && saved.wm) || null, pn: (saved && saved.pn) || null };
       docInbox = saved ? (saved.inbox || null) : inboxMeta;
       $('edComplete').hidden = !docInbox; $('edSpacer').hidden = !!docInbox;
       exitDraw();
       $('docName').textContent = fileName;
       const container = $('pages'); container.innerHTML = '';
       show('editor');
-      const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+      busy('Opening PDF…');
       const dpr = window.devicePixelRatio || 1;
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);
@@ -474,11 +495,12 @@
         const pageEl = el('div', 'page');
         const canvas = el('canvas');
         const layer = el('div', 'layer');
+        const extra = el('div', 'extras');
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('class', 'ink');
         svg.setAttribute('viewBox', `0 0 ${vp1.width} ${vp1.height}`);
         svg.setAttribute('preserveAspectRatio', 'none');
-        pageEl.append(canvas, svg, layer); container.append(pageEl);
+        pageEl.append(canvas, extra, svg, layer); container.append(pageEl);
         bindDraw(pageEl, n - 1);
         const cssW = pageEl.clientWidth || 360;
         let scale = (cssW / vp1.width) * dpr;
@@ -486,8 +508,9 @@
         const vp = page.getViewport({ scale });
         canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-        pages.push({ el: pageEl, layer, svg, w: vp1.width, h: vp1.height, pdfPage: page });
+        pages.push({ el: pageEl, layer, svg, extra, w: vp1.width, h: vp1.height, pdfPage: page });
       }
+      renderExtras();
       if (saved) {
         docId = saved.id;
         for (const it of saved.items || []) if (it.page < pages.length) addItem(it, false);
@@ -603,10 +626,103 @@
   $('addText').onclick = () => { const t = prompt('Text to add:'); if (t && t.trim()) addTextItem(t); };
   $('addDate').onclick = () => addTextItem(today());
 
+  // ---------- mark-up: highlight, box, circle, arrow, redact, blur, stamp ----------
+  // A 'box' item is a free-size rectangle on the page; its kind says how it is drawn.
+  // Redact and blur are applied when exporting: that page is turned into a picture with
+  // the covered part blacked out or pixelated, so the hidden text is gone for good.
+  const MARK_COLORS = {
+    highlight: ['#facc15', '#4ade80', '#f472b6', '#60a5fa'],
+    rect: ['#000000', '#1d4ed8', '#dc2626'],
+    ellipse: ['#000000', '#1d4ed8', '#dc2626'],
+    arrow: ['#000000', '#1d4ed8', '#dc2626'],
+    stamp: ['#dc2626', '#1d4ed8', '#16a34a', '#000000']
+  };
+  const ARROW_DIRS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+  const strokeW = (pgW) => Math.max(1.5, 0.004 * pgW); // shape line width, PDF points
+  const STAMP_PAD_X = 0.35, STAMP_PAD_Y = 0.25, STAMP_BORDER = 0.08; // in font sizes
+  // Arrow from one side/corner of its box to the other: [x1, y1, x2, y2] in the box's units.
+  function arrowEnds(dir, L, T, W, H) {
+    const cx = L + W / 2, cy = T + H / 2, R = L + W, B = T + H;
+    switch (dir) {
+      case '←': return [R, cy, L, cy];
+      case '↓': return [cx, T, cx, B];
+      case '↑': return [cx, B, cx, T];
+      case '↘': return [L, T, R, B];
+      case '↖': return [R, B, L, T];
+      case '↗': return [L, B, R, T];
+      case '↙': return [R, T, L, B];
+      default: return [L, cy, R, cy];
+    }
+  }
+  // The two short lines of the arrowhead, ending at (x2, y2).
+  function arrowHead(x1, y1, x2, y2, sw) {
+    const a = Math.atan2(y2 - y1, x2 - x1), len = Math.hypot(x2 - x1, y2 - y1);
+    const hl = Math.min(Math.max(sw * 5, len * 0.18), len * 0.5), sp = 0.5;
+    return [[x2 - hl * Math.cos(a - sp), y2 - hl * Math.sin(a - sp)], [x2 - hl * Math.cos(a + sp), y2 - hl * Math.sin(a + sp)]];
+  }
+
+  function placeMark(kind, color) {
+    if (!pages.length) return;
+    const pi = visiblePageIndex(), pg = pages[pi];
+    const size = {
+      highlight: [0.35, 0.025], rect: [0.3, 0.1], ellipse: [0.22, 0.22 * pg.w / pg.h], arrow: [0.25, 0.06],
+      redact: [0.35, 0.025], blur: [0.35, 0.05]
+    }[kind] || [0.3, 0.1];
+    const [w, h] = size;
+    addItem({ page: pi, type: 'box', kind, color: color || (MARK_COLORS[kind] || ['#000000'])[0], dir: kind === 'arrow' ? '→' : undefined, w, h, ...centerSpot(pi, w, h) });
+  }
+  function placeStamp(text, color) {
+    if (!pages.length || !text) return;
+    const pi = visiblePageIndex();
+    addItem({ page: pi, type: 'stamp', text: text.toUpperCase(), color: color || '#dc2626', fs: 0.028, ...centerSpot(pi, 0.3, 0.045) });
+  }
+
+  // Options sheet for a placed mark (color, arrow direction, stamp words).
+  function openItemOptions(it) {
+    const body = $('optBody'); body.innerHTML = '';
+    const title = { highlight: 'Highlight', rect: 'Box', ellipse: 'Circle', arrow: 'Arrow', redact: 'Redact', blur: 'Blur' }[it.kind] || 'Stamp';
+    $('optTitle').textContent = title;
+    const colors = MARK_COLORS[it.type === 'stamp' ? 'stamp' : it.kind];
+    if (it.type === 'stamp') {
+      const inp = el('input'); inp.type = 'text'; inp.value = it.text; inp.className = 'opt-input'; inp.maxLength = 40;
+      inp.oninput = () => { const v = inp.value.trim(); if (v) { it.text = v.toUpperCase(); layoutItem(it); scheduleSave(); } };
+      body.append(el('div', 'opt-label', 'Words'), inp);
+    }
+    if (colors) {
+      const row = el('div', 'opt-row');
+      colors.forEach((c) => {
+        const b = el('button', 'dot' + (it.color === c ? ' on' : '')); b.style.setProperty('--c', c); b.setAttribute('aria-label', 'Color ' + c);
+        b.onclick = () => { it.color = c; layoutItem(it); scheduleSave(); row.querySelectorAll('.dot').forEach((d) => d.classList.toggle('on', d === b)); };
+        row.append(b);
+      });
+      body.append(el('div', 'opt-label', 'Color'), row);
+    }
+    if (it.kind === 'arrow') {
+      const row = el('div', 'opt-row dirs');
+      ARROW_DIRS.forEach((d) => {
+        const b = el('button', 'dir' + (it.dir === d ? ' on' : ''), d); b.setAttribute('aria-label', 'Point ' + d);
+        b.onclick = () => { it.dir = d; layoutItem(it); scheduleSave(); row.querySelectorAll('.dir').forEach((x) => x.classList.toggle('on', x === b)); };
+        row.append(b);
+      });
+      body.append(el('div', 'opt-label', 'Points'), row);
+    }
+    if (it.kind === 'redact' || it.kind === 'blur') {
+      body.append(el('p', 'muted small', it.kind === 'redact'
+        ? 'When you export, this part is blacked out and the words under it are removed for good. That page becomes a picture.'
+        : 'When you export, this part is pixelated so it can\'t be read. That page becomes a picture.'));
+    }
+    $('optSheet').hidden = false;
+  }
+  $('optClose').onclick = () => { $('optSheet').hidden = true; };
+
   function addItem(props, isNew = true) {
     const it = { ...props, id: nextId++ };
-    const node = el('div', 'item ' + it.type);
+    const node = el('div', 'item ' + it.type + (it.kind ? ' ' + it.kind : ''));
     if (it.type === 'sig') { const im = el('img'); im.src = it.src; im.alt = ''; node.append(im); }
+    else if (it.type === 'box') {
+      node.append(el('div', 'box-in'));
+      if (it.kind === 'arrow') { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'arrow-svg'); node.append(s); }
+    }
     else node.append(el('span'));
     const del = el('div', 'h del', '×');
     const rs = el('div', 'h rs', '⤡');
@@ -626,13 +742,34 @@
     const s = it.el.style, pg = pages[it.page];
     s.left = it.x * 100 + '%'; s.top = it.y * 100 + '%';
     if (it.type === 'sig') { s.width = it.w * 100 + '%'; s.height = it.h * 100 + '%'; }
+    else if (it.type === 'box') {
+      s.width = it.w * 100 + '%'; s.height = it.h * 100 + '%';
+      const k = pg.el.clientWidth / pg.w; // CSS px per PDF point
+      const sw = strokeW(pg.w) * k;
+      const inner = it.el.querySelector('.box-in');
+      s.setProperty('--c', it.color || '#000');
+      inner.style.borderWidth = (it.kind === 'rect' || it.kind === 'ellipse') ? sw + 'px' : '';
+      if (it.kind === 'arrow') {
+        const W = it.w * pg.el.clientWidth, H = it.h * pg.el.clientHeight;
+        const svg = it.el.querySelector('svg');
+        svg.setAttribute('viewBox', `0 0 ${Math.max(W, 1)} ${Math.max(H, 1)}`);
+        const [x1, y1, x2, y2] = arrowEnds(it.dir, sw, sw, Math.max(W - 2 * sw, 1), Math.max(H - 2 * sw, 1));
+        const [h1, h2] = arrowHead(x1, y1, x2, y2, sw);
+        svg.innerHTML = `<path d="M${x1} ${y1}L${x2} ${y2}M${h1[0]} ${h1[1]}L${x2} ${y2}L${h2[0]} ${h2[1]}" fill="none" stroke="${it.color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+    }
     else {
       it.el.querySelector('span').textContent = it.text;
       s.fontSize = it.fs * pg.el.clientWidth + 'px';
+      if (it.type === 'stamp') s.setProperty('--c', it.color || '#dc2626');
     }
   }
 
-  function editItem(it) { if (it.type === 'text') editText(it); else openPicker(it); }
+  function editItem(it) {
+    if (it.type === 'text') editText(it);
+    else if (it.type === 'box' || it.type === 'stamp') openItemOptions(it);
+    else openPicker(it);
+  }
 
   function editText(it) {
     const t = prompt('Edit text:', it.text);
@@ -690,11 +827,14 @@
     rs.addEventListener('pointerdown', (e) => {
       e.stopPropagation(); e.preventDefault();
       const pg = pages[it.page], r = pg.el.getBoundingClientRect();
-      const sx = e.clientX, ow = it.w, ofs = it.fs, startW = it.el.getBoundingClientRect().width;
+      const sx = e.clientX, sy = e.clientY, ow = it.w, oh = it.h, ofs = it.fs, startW = it.el.getBoundingClientRect().width;
       rs.setPointerCapture(e.pointerId);
       const move = (ev) => {
         const dx = ev.clientX - sx;
-        if (it.type === 'sig') {
+        if (it.type === 'box') {
+          it.w = clamp(ow + dx / r.width, 0.02, 1 - it.x);
+          it.h = clamp(oh + (ev.clientY - sy) / r.height, 0.008, 1 - it.y);
+        } else if (it.type === 'sig') {
           it.w = clamp(ow + dx / r.width, 0.05, 1 - it.x);
           it.h = (it.w * pg.w * it.ratio) / pg.h;
         } else {
@@ -773,14 +913,20 @@
   function geom(it) {
     const pg = pages[it.page];
     const L = it.x * pg.w, T = it.y * pg.h;
-    if (it.type === 'sig') return { L, T, W: it.w * pg.w, H: it.h * pg.h };
+    if (it.type === 'sig' || it.type === 'box') return { L, T, W: it.w * pg.w, H: it.h * pg.h };
     return { L, T, size: it.fs * pg.w, lines: it.text.split('\n') };
+  }
+  // Stamp box in displayed page points, given the width of its words at that size.
+  function stampGeom(it, textW) {
+    const g = geom(it), s = g.size;
+    return { L: g.L, T: g.T, size: s, W: textW + 2 * STAMP_PAD_X * s + 2 * STAMP_BORDER * s, H: s + 2 * STAMP_PAD_Y * s + 2 * STAMP_BORDER * s, bw: STAMP_BORDER * s };
   }
 
   async function closeEditor() {
     await saveNow();
     exitDraw();
     pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null;
+    settings = { wm: null, pn: null };
     $('pages').innerHTML = '';
     show('home');
   }
@@ -788,9 +934,10 @@
 
   // ---------- phone Back button ----------
   window.addEventListener('popstate', () => {
-    if (drawMode) exitDraw();
-    else if (!$('picker').hidden) $('picker').hidden = true;
-    else if (!$('sheet').hidden) $('sheet').hidden = true;
+    const openSheetEl = document.querySelector('.sheet:not([hidden])');
+    if (QS.hooks.back && QS.hooks.back()) { /* a tools screen or the QR camera closed */ }
+    else if (drawMode) exitDraw();
+    else if (openSheetEl) openSheetEl.hidden = true;
     else {
       const cur = currentScreen();
       if (cur === 'sigScreen') leavePad();
@@ -814,30 +961,84 @@
     }
   }
 
-  async function buildPdf() {
-    const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
+  // An axis-aligned rectangle given in displayed points, drawn on a page with any /Rotate.
+  function rectPdf(page, L, T, W, H, box, rot, style) {
+    const a = toPdf(L, T, box, rot), b = toPdf(L + W, T + H, box, rot);
+    page.drawRectangle({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y), ...style });
+  }
+  const isHider = (it) => it.type === 'box' && (it.kind === 'redact' || it.kind === 'blur');
+  // Scale for turning a page into a picture: about 280 dpi, at most ~9 megapixels.
+  const rasterScale = (pg) => Math.min(3.9, Math.sqrt(9e6 / (pg.w * pg.h)));
+  const canvasBytes = (c, type = 'image/jpeg', q = 0.9) => new Promise((res, rej) => c.toBlob(async (b) => {
+    if (!b) { rej(new Error('Could not create the image')); return; }
+    res(new Uint8Array(await b.arrayBuffer()));
+  }, type, q));
+
+  // Builds the PDF: the original pages plus everything placed on them.
+  // opts.onlyPages: a Set of page indexes whose marks are drawn (page tools use it to fix
+  // marks into the pages they rotate or split); otherwise all pages, plus the watermark and
+  // page numbers. Pages with Redact or Blur become pictures, so what they cover is gone.
+  async function buildPdf(opts = {}) {
+    const only = opts.onlyPages || null, extras = !only;
+    const { PDFDocument, StandardFonts, rgb, degrees, BlendMode } = PDFLib;
+    const want = (pi) => !only || only.has(pi);
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const font = await doc.embedFont(StandardFonts.Helvetica);
+    let bold = null;
+    const getBold = async () => bold || (bold = await doc.embedFont(StandardFonts.HelveticaBold));
+    const hidden = [...new Set(items.filter((it) => isHider(it) && want(it.page)).map((it) => it.page))].sort((a, b) => a - b);
+    for (const pi of hidden) {
+      const pg = pages[pi];
+      const c = await composePage(pi, rasterScale(pg), { marks: false, extras: false });
+      const img = await doc.embedJpg(await canvasBytes(c, 'image/jpeg', 0.9));
+      c.width = c.height = 0;
+      const np = doc.insertPage(pi, [pg.w, pg.h]);
+      np.drawImage(img, { x: 0, y: 0, width: pg.w, height: pg.h });
+      doc.removePage(pi + 1);
+    }
     const imgCache = new Map();
     const docPages = doc.getPages();
     for (const it of items) {
+      if (!want(it.page)) continue;
       const page = docPages[it.page];
       const rot = ((page.getRotation().angle % 360) + 360) % 360;
       const box = page.getCropBox();
+      const pgW = pages[it.page].w;
       const g = geom(it);
       if (it.type === 'sig') {
         if (!imgCache.has(it.src)) imgCache.set(it.src, await doc.embedPng(it.src));
         const p = toPdf(g.L, g.T + g.H, box, rot);
         page.drawImage(imgCache.get(it.src), { x: p.x, y: p.y, width: g.W, height: g.H, rotate: degrees(rot) });
-      } else {
+      } else if (it.type === 'text') {
         g.lines.forEach((line, i) => {
           if (!line) return;
           const p = toPdf(g.L, g.T + g.size * (BASELINE + i), box, rot);
           page.drawText(safeText(line), { x: p.x, y: p.y, size: g.size, font, color: rgb(0, 0, 0), rotate: degrees(rot) });
         });
+      } else if (it.type === 'stamp') {
+        const B = await getBold(), t = safeText(it.text), s = it.fs * pgW;
+        const sg = stampGeom(it, B.widthOfTextAtSize(t, s)), col = hexRgb(it.color || '#dc2626');
+        rectPdf(page, sg.L + sg.bw / 2, sg.T + sg.bw / 2, sg.W - sg.bw, sg.H - sg.bw, box, rot, { borderColor: col, borderWidth: sg.bw });
+        const p = toPdf(sg.L + sg.bw + STAMP_PAD_X * s, sg.T + sg.bw + STAMP_PAD_Y * s + s * BASELINE, box, rot);
+        page.drawText(t, { x: p.x, y: p.y, size: s, font: B, color: col, rotate: degrees(rot) });
+      } else if (it.type === 'box' && !isHider(it)) {
+        const sw = strokeW(pgW), col = hexRgb(it.color || '#000000');
+        if (it.kind === 'highlight') rectPdf(page, g.L, g.T, g.W, g.H, box, rot, { color: col, opacity: 0.4, blendMode: BlendMode.Multiply });
+        else if (it.kind === 'rect') rectPdf(page, g.L + sw / 2, g.T + sw / 2, g.W - sw, g.H - sw, box, rot, { borderColor: col, borderWidth: sw });
+        else if (it.kind === 'ellipse') {
+          const c = toPdf(g.L + g.W / 2, g.T + g.H / 2, box, rot), swap = rot === 90 || rot === 270;
+          const rx = Math.max(g.W / 2 - sw / 2, 1), ry = Math.max(g.H / 2 - sw / 2, 1);
+          page.drawEllipse({ x: c.x, y: c.y, xScale: swap ? ry : rx, yScale: swap ? rx : ry, borderColor: col, borderWidth: sw });
+        } else if (it.kind === 'arrow') {
+          const [x1, y1, x2, y2] = arrowEnds(it.dir, g.L + sw, g.T + sw, Math.max(g.W - 2 * sw, 1), Math.max(g.H - 2 * sw, 1));
+          const [h1, h2] = arrowHead(x1, y1, x2, y2, sw);
+          const line = (a, b) => page.drawLine({ start: toPdf(a[0], a[1], box, rot), end: toPdf(b[0], b[1], box, rot), thickness: sw, color: col, lineCap: PDFLib.LineCapStyle.Round });
+          line([x1, y1], [x2, y2]); line(h1, [x2, y2]); line(h2, [x2, y2]);
+        }
       }
     }
     for (const k of inks) {
+      if (!want(k.page)) continue;
       const page = docPages[k.page];
       const rot = ((page.getRotation().angle % 360) + 360) % 360;
       const box = page.getCropBox();
@@ -848,7 +1049,180 @@
         page.drawLine({ start: P[i - 1], end: P[i], thickness: k.w, color, lineCap: PDFLib.LineCapStyle.Round });
       }
     }
+    if (extras && (settings.wm || settings.pn)) {
+      const B = await getBold();
+      docPages.forEach((page, pi) => {
+        const pg = pages[pi];
+        const rot = ((page.getRotation().angle % 360) + 360) % 360;
+        const box = page.getCropBox();
+        const wm = settings.wm;
+        if (wm && wm.text) {
+          const t = safeText(wm.text), L = wmLayout(wm, pg.w, pg.h, B.widthOfTextAtSize(t, 1));
+          const p = toPdf(L.x, L.y, box, rot);
+          page.drawText(t, { x: p.x, y: p.y, size: L.size, font: B, color: hexRgb(WM_COLORS[wm.color] || WM_COLORS.gray), opacity: wm.opacity, rotate: degrees(rot + L.ang * 180 / Math.PI) });
+        }
+        if (settings.pn) {
+          const t = pnText(settings.pn, pi, pages.length), L = pnLayout(settings.pn, pg.w, pg.h, font.widthOfTextAtSize(t, 1));
+          const p = toPdf(L.x, L.y, box, rot);
+          page.drawText(t, { x: p.x, y: p.y, size: L.size, font, color: rgb(0.2, 0.2, 0.2), rotate: degrees(rot) });
+        }
+      });
+    }
     return doc.save();
+  }
+
+  // ---------- watermark & page numbers ----------
+  const WM_COLORS = { gray: '#64748b', red: '#dc2626', blue: '#1d4ed8' };
+  // Where the watermark goes on a w x h page (points, y down). widthAt1 = width of the
+  // words at size 1. Returns the start of the baseline and the angle (counter-clockwise).
+  function wmLayout(wm, w, h, widthAt1) {
+    const diag = wm.diagonal !== false;
+    let size = ({ s: 0.07, m: 0.11, l: 0.16 }[wm.size] || 0.11) * Math.min(w, h) * (diag ? 1.3 : 1);
+    const maxLen = (diag ? Math.hypot(w, h) : w) * 0.82;
+    if (widthAt1 * size > maxLen) size = maxLen / widthAt1;
+    const ang = diag ? Math.atan2(h, w) : 0, tw = widthAt1 * size;
+    const d = [Math.cos(ang), -Math.sin(ang)], down = [Math.sin(ang), Math.cos(ang)];
+    return { size, ang, x: w / 2 - d[0] * tw / 2 + down[0] * size * 0.35, y: h / 2 - d[1] * tw / 2 + down[1] * size * 0.35 };
+  }
+  function pnText(pn, i, n) {
+    const s = pn.start || 1, k = i + s, N = n + s - 1;
+    return pn.fmt === 'n' ? String(k) : pn.fmt === 'page' ? `Page ${k} of ${N}` : `${k} of ${N}`;
+  }
+  function pnLayout(pn, w, h, widthAt1) {
+    const size = Math.max(8, 0.017 * w), tw = widthAt1 * size, m = Math.max(18, 0.035 * h);
+    const top = pn.pos === 'tr';
+    const x = pn.pos === 'bc' ? (w - tw) / 2 : w - m - tw;
+    return { size, x, y: top ? m + size * 0.8 : h - m };
+  }
+  let measureCtx = null;
+  const measureAt1 = (text, isBold) => {
+    measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
+    measureCtx.font = `${isBold ? 'bold ' : ''}100px Helvetica, Arial, sans-serif`;
+    return measureCtx.measureText(text).width / 100;
+  };
+  // Show the watermark and page numbers over the pages, as they will print.
+  function renderExtras() {
+    pages.forEach((pg, i) => {
+      const box = pg.extra; if (!box) return;
+      box.innerHTML = '';
+      const k = pg.el.clientWidth / pg.w;
+      const wm = settings.wm;
+      if (wm && wm.text) {
+        const L = wmLayout(wm, pg.w, pg.h, measureAt1(wm.text, true));
+        const d = el('div', 'wm', wm.text);
+        d.style.fontSize = L.size * k + 'px'; d.style.color = WM_COLORS[wm.color] || WM_COLORS.gray; d.style.opacity = wm.opacity;
+        d.style.transform = `translate(-50%, -50%) rotate(${-L.ang}rad)`;
+        box.append(d);
+      }
+      if (settings.pn) {
+        const t = pnText(settings.pn, i, pages.length), L = pnLayout(settings.pn, pg.w, pg.h, measureAt1(t, false));
+        const d = el('div', 'pn', t);
+        d.style.fontSize = L.size * k + 'px'; d.style.left = L.x / pg.w * 100 + '%'; d.style.top = (L.y - L.size * BASELINE) / pg.h * 100 + '%';
+        box.append(d);
+      }
+    });
+  }
+  window.addEventListener('resize', renderExtras);
+
+  // Average each block of a region so it can't be read (Blur).
+  function pixelate(ctx, X, Y, W, H, block) {
+    const cw = ctx.canvas.width, ch = ctx.canvas.height;
+    X = Math.max(0, X); Y = Math.max(0, Y); W = Math.min(W, cw - X); H = Math.min(H, ch - Y);
+    if (W <= 0 || H <= 0) return;
+    const img = ctx.getImageData(X, Y, W, H), d = img.data;
+    for (let by = 0; by < H; by += block) for (let bx = 0; bx < W; bx += block) {
+      const ex = Math.min(bx + block, W), ey = Math.min(by + block, H);
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let y = by; y < ey; y++) for (let x = bx; x < ex; x++) { const o = (y * W + x) * 4; r += d[o]; g += d[o + 1]; b += d[o + 2]; n++; }
+      r /= n; g /= n; b /= n;
+      for (let y = by; y < ey; y++) for (let x = bx; x < ex; x++) { const o = (y * W + x) * 4; d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255; }
+    }
+    ctx.putImageData(img, X, Y);
+  }
+
+  // One page as a picture at scale S (1 = 72 dpi). Redact and Blur are always applied;
+  // o.marks: signatures, text, shapes and drawing; o.extras: watermark and page numbers.
+  async function composePage(pi, S, o = {}) {
+    const marks = o.marks !== false, extras = o.extras !== false;
+    const pg = pages[pi];
+    const vp = pg.pdfPage.getViewport({ scale: S });
+    const c = el('canvas');
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await pg.pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+    const mine = items.filter((x) => x.page === pi);
+    for (const it of mine.filter(isHider)) {
+      const g = geom(it);
+      const X = Math.floor(g.L * S), Y = Math.floor(g.T * S), W = Math.ceil(g.W * S), H = Math.ceil(g.H * S);
+      if (it.kind === 'redact') { ctx.fillStyle = '#000'; ctx.fillRect(X, Y, W, H); }
+      else pixelate(ctx, X, Y, W, H, Math.max(8, Math.round(c.width / 40)));
+    }
+    if (marks) {
+      const imgCache = new Map();
+      for (const it of mine) {
+        const g = geom(it);
+        if (it.type === 'sig') {
+          if (!imgCache.has(it.src)) imgCache.set(it.src, await loadImg(it.src));
+          ctx.drawImage(imgCache.get(it.src), g.L * S, g.T * S, g.W * S, g.H * S);
+        } else if (it.type === 'text') {
+          ctx.fillStyle = '#000'; ctx.textBaseline = 'alphabetic';
+          ctx.font = `${g.size * S}px Helvetica, Arial, sans-serif`;
+          g.lines.forEach((line, k) => ctx.fillText(line, g.L * S, (g.T + g.size * (BASELINE + k)) * S));
+        } else if (it.type === 'stamp') {
+          const s = it.fs * pg.w;
+          ctx.font = `bold ${s * S}px Helvetica, Arial, sans-serif`; ctx.textBaseline = 'alphabetic';
+          const sg = stampGeom(it, ctx.measureText(it.text).width / S);
+          ctx.strokeStyle = ctx.fillStyle = it.color || '#dc2626'; ctx.lineWidth = sg.bw * S;
+          ctx.strokeRect((sg.L + sg.bw / 2) * S, (sg.T + sg.bw / 2) * S, (sg.W - sg.bw) * S, (sg.H - sg.bw) * S);
+          ctx.fillText(it.text, (sg.L + sg.bw + STAMP_PAD_X * s) * S, (sg.T + sg.bw + STAMP_PAD_Y * s + s * BASELINE) * S);
+        } else if (it.type === 'box' && !isHider(it)) {
+          const sw = strokeW(pg.w);
+          ctx.save();
+          ctx.strokeStyle = ctx.fillStyle = it.color || '#000'; ctx.lineWidth = sw * S; ctx.lineCap = ctx.lineJoin = 'round';
+          if (it.kind === 'highlight') { ctx.globalAlpha = 0.4; ctx.globalCompositeOperation = 'multiply'; ctx.fillRect(g.L * S, g.T * S, g.W * S, g.H * S); }
+          else if (it.kind === 'rect') ctx.strokeRect((g.L + sw / 2) * S, (g.T + sw / 2) * S, (g.W - sw) * S, (g.H - sw) * S);
+          else if (it.kind === 'ellipse') {
+            ctx.beginPath();
+            ctx.ellipse((g.L + g.W / 2) * S, (g.T + g.H / 2) * S, Math.max(g.W / 2 - sw / 2, 1) * S, Math.max(g.H / 2 - sw / 2, 1) * S, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (it.kind === 'arrow') {
+            const [x1, y1, x2, y2] = arrowEnds(it.dir, g.L + sw, g.T + sw, Math.max(g.W - 2 * sw, 1), Math.max(g.H - 2 * sw, 1));
+            const [h1, h2] = arrowHead(x1, y1, x2, y2, sw);
+            ctx.beginPath(); ctx.moveTo(x1 * S, y1 * S); ctx.lineTo(x2 * S, y2 * S);
+            ctx.moveTo(h1[0] * S, h1[1] * S); ctx.lineTo(x2 * S, y2 * S); ctx.lineTo(h2[0] * S, h2[1] * S);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const k of inks.filter((x) => x.page === pi)) {
+        ctx.strokeStyle = k.color; ctx.lineWidth = k.w * S;
+        ctx.beginPath(); ctx.moveTo(k.pts[0][0] * S, k.pts[0][1] * S);
+        if (k.pts.length === 1) ctx.lineTo(k.pts[0][0] * S + 0.01, k.pts[0][1] * S);
+        for (const [x, y] of k.pts.slice(1)) ctx.lineTo(x * S, y * S);
+        ctx.stroke();
+      }
+    }
+    if (extras) {
+      const wm = settings.wm;
+      if (wm && wm.text) {
+        const L = wmLayout(wm, pg.w, pg.h, measureAt1(wm.text, true));
+        ctx.save();
+        ctx.translate(L.x * S, L.y * S); ctx.rotate(-L.ang);
+        ctx.globalAlpha = wm.opacity; ctx.fillStyle = WM_COLORS[wm.color] || WM_COLORS.gray;
+        ctx.font = `bold ${L.size * S}px Helvetica, Arial, sans-serif`; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(wm.text, 0, 0);
+        ctx.restore();
+      }
+      if (settings.pn) {
+        const t = pnText(settings.pn, pi, pages.length), L = pnLayout(settings.pn, pg.w, pg.h, measureAt1(t, false));
+        ctx.fillStyle = '#333'; ctx.font = `${L.size * S}px Helvetica, Arial, sans-serif`; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(t, L.x * S, L.y * S);
+      }
+    }
+    return c;
   }
 
   $('expPdf').onclick = async () => {
@@ -870,35 +1244,9 @@
     try {
       const files = [];
       const S = 2; // ~144 dpi
-      const imgCache = new Map();
       for (let i = 0; i < pages.length; i++) {
         busy(`Creating image ${i + 1} of ${pages.length}…`);
-        const pg = pages[i];
-        const vp = pg.pdfPage.getViewport({ scale: S });
-        const c = el('canvas');
-        c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-        await pg.pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
-        for (const it of items.filter((x) => x.page === i)) {
-          const g = geom(it);
-          if (it.type === 'sig') {
-            if (!imgCache.has(it.src)) imgCache.set(it.src, await loadImg(it.src));
-            ctx.drawImage(imgCache.get(it.src), g.L * S, g.T * S, g.W * S, g.H * S);
-          } else {
-            ctx.fillStyle = '#000'; ctx.textBaseline = 'alphabetic';
-            ctx.font = `${g.size * S}px Helvetica, Arial, sans-serif`;
-            g.lines.forEach((line, k) => ctx.fillText(line, g.L * S, (g.T + g.size * (BASELINE + k)) * S));
-          }
-        }
-        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        for (const k of inks.filter((x) => x.page === i)) {
-          ctx.strokeStyle = k.color; ctx.lineWidth = k.w * S;
-          ctx.beginPath(); ctx.moveTo(k.pts[0][0] * S, k.pts[0][1] * S);
-          if (k.pts.length === 1) ctx.lineTo(k.pts[0][0] * S + 0.01, k.pts[0][1] * S);
-          for (const [x, y] of k.pts.slice(1)) ctx.lineTo(x * S, y * S);
-          ctx.stroke();
-        }
+        const c = await composePage(i, S);
         const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
         const suffix = pages.length > 1 ? `-p${i + 1}` : '';
         files.push(new File([blob], `${baseName()}-signed${suffix}.jpg`, { type: 'image/jpeg' }));
@@ -926,9 +1274,13 @@
   };
 
   // ---------- share / save sheet ----------
+  const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
   function openSheet(files, msg) {
     exportFiles = files;
     $('sheetMsg').textContent = msg;
+    const one = files.length === 1 ? files[0] : null;
+    $('sheetSize').textContent = one ? fmtSize(one.size) : '';
+    $('sheetPdfOpts').hidden = !(one && one.type === 'application/pdf' && QS.hooks.pdfOptions);
     $('sheetShare').hidden = !(navigator.canShare && navigator.canShare({ files }));
     $('sheet').hidden = false;
   }
@@ -946,6 +1298,55 @@
     }, i * 400));
     toast('Saved to Downloads');
   };
+
+  // ---------- new versions of the PDF (page tools, reading text) ----------
+  // The version before is kept on the document, so one step can be undone.
+  async function replaceDocument(bytes, newItems, newInks, label, extra) {
+    if (!docId) throw new Error('This document is not saved on this phone');
+    await saveNow();
+    const d = await DB.get(docId);
+    d.undo = { pdf: d.pdf, items: d.items || [], inks: d.inks || [], ocr: d.ocr || null, label, at: Date.now() };
+    d.pdf = new Blob([bytes], { type: 'application/pdf' });
+    d.items = newItems; d.inks = newInks; d.updated = Date.now();
+    if (extra) Object.assign(d, extra);
+    await DB.put(d);
+    await resumeDoc(docId);
+  }
+  async function undoInfo() {
+    if (!docId) return null;
+    const d = await DB.get(docId);
+    return d && d.undo ? { label: d.undo.label, at: d.undo.at } : null;
+  }
+  async function undoLast() {
+    const d = docId && await DB.get(docId);
+    if (!d || !d.undo) return false;
+    await saveNow();
+    const u = d.undo; delete d.undo;
+    d.pdf = u.pdf; d.items = u.items; d.inks = u.inks; d.ocr = u.ocr; d.updated = Date.now();
+    await DB.put(d);
+    await resumeDoc(docId);
+    return true;
+  }
+  // A new document in Recent, without opening it (page tools: "Save selected as new").
+  async function saveNewDoc(bytes, name) {
+    const id = 'd' + Date.now();
+    await DB.put({ id, name, pdf: new Blob([bytes], { type: 'application/pdf' }), items: [], created: Date.now(), updated: Date.now() });
+    return id;
+  }
+  async function getRecord() { return docId ? DB.get(docId) : null; }
+  async function patchRecord(patch) { const d = docId && await DB.get(docId); if (d) { Object.assign(d, patch); await DB.put(d); } }
+
+  $('moreTools').onclick = () => { exitDraw(); select(null); if (QS.hooks.openTools) QS.hooks.openTools(); };
+  Object.assign(QS, {
+    $, el, btn, toast, busy, show, clamp, loadImg, when, today, safeText, toPdf, hexRgb, fmtSize, baseName, canvasBytes,
+    state: () => ({ pdfBytes, fileName, docId, pages, items, inks, settings, docInbox }),
+    serialItems: () => items.map(serial),
+    openPdf, resumeDoc, saveNow, buildPdf, composePage, openSheet, exitDraw, select, visiblePageIndex,
+    placeMark, placeStamp, replaceDocument, undoInfo, undoLast, getRecord, patchRecord, saveNewDoc,
+    setSettings(patch) { settings = { ...settings, ...patch }; renderExtras(); scheduleSave(); },
+    getExportFiles: () => exportFiles,
+    currentScreen
+  });
 
   // ---------- start ----------
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

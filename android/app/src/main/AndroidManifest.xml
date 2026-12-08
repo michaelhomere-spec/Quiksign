@@ -152,7 +152,6 @@
                     
                         <data android:mimeType="application/pdf" />
                     
-                        <data android:mimeType=".pdf" />
                     
                 </intent-filter>
             
@@ -177,6 +176,21 @@
             
 
             
+        </activity>
+
+        <!-- Scan a document (2026-12-08): Google's ML Kit document scanner. Opened by the
+             page's Scan button (quicksign://scan) and the app icon's shortcut. -->
+        <activity android:name=".ScanActivity"
+            android:label="Scan a document"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="quicksign" android:host="scan" />
+            </intent-filter>
         </activity>
 
         <activity android:name="com.google.androidbrowserhelper.trusted.FocusActivity" />
