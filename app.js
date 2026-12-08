@@ -1474,7 +1474,11 @@
         if (arrived) return;
         unmark();
         console.warn('Quick Sign: a ' + (scanned ? 'scan' : 'file') + ' launch arrived with no file');
-        if (scanned && QS.hooks.noScan) QS.hooks.noScan();
+        // Only the old app (1.2.0 and before) sends a scan this way; from 1.2.1 a scan comes
+        // through Share (?shared=1&scanned=share). Its scans never arrive on his phone, so the
+        // answer is the new app, not "scan again" (2026-12-08).
+        if (scanned) toast('Your scan did not come through because this phone has the old Quick Sign app. Uninstall it, install the new one, then scan again.', 20000,
+          { label: 'Get the new app', fn: () => window.open('https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk', '_blank') });
         // Open with delivered nothing (seen on his phone for scans, 2026-12-08): say what works.
         else if (!scanned) toast('That PDF did not come through. In the other app, use Share → Quick Sign instead.', 10000);
       }, 8000);
