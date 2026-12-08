@@ -5,17 +5,26 @@
 # Activity, generated into android/) can, and opens the live site in Chrome,
 # so his saved signatures stay where they are.
 #
-# The signing key is made fresh on every run and never stored: there is no
-# safe place for it in a public repo. So each new build is a new key: uninstall
-# the old app before installing a new one (his signatures live in Chrome, not
-# in the app), and add the new fingerprint to
-# https://michaelhomere-spec.github.io/.well-known/assetlinks.json. Without that
-# file Chrome will not hand the PDF to the page.
+# One signing key for every build (2026-12-08, his question: "Why do I always
+# have to uninstall shouldn't it just update??"). Android installs a new version
+# over the old one only when both are signed with the same key. Until now each
+# run made a key and threw it away, because a public repo has no safe place
+# for it. Now:
+#   - the key is made on the first run that has the repo secret
+#     QS_SIGNING_PASSPHRASE (which he types into GitHub; nobody else sees it),
+#   - locked with that passphrase (AES-256, PBKDF2 600,000 rounds) and kept in
+#     the repo as android/signing/quicksign.p12.enc, which is useless without it,
+#   - unlocked and reused on every later run.
+# So from the first fixed-key build on, a new version installs as an Update.
+# Without the secret a run still works the old way (a throwaway key), and the
+# release says so. A passphrase under 20 characters is refused: it would be all
+# that protects a file anyone can download.
 #
-# Run by hand only (Actions -> Android app -> Run workflow). A build on every
-# merge would make a new key each time and become "latest", so a reinstall from
-# the link would no longer match assetlinks.json and Open with would stop
-# handing over the PDF, with nothing saying why.
+# https://michaelhomere-spec.github.io/.well-known/assetlinks.json must list the
+# key's fingerprint, or Chrome shows an address bar and will not hand PDFs to the
+# page. A fixed key is added there once.
+#
+# Run by hand only (Actions -> Android app -> Run workflow).
 #
 # Install link: https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk
 name: Android app
@@ -56,22 +65,56 @@ jobs:
           fi
           # Scan (2026-12-08): the scanner screen must be in the app, or the Scan button does nothing
           grep -q 'com.sotrel.quicksign.ScanActivity' manifest.txt || { echo "ScanActivity is missing from the app manifest" >&2; exit 1; }
-      - name: Sign it with a key made for this build
+      - name: Sign it with the app's key
+        env:
+          PASS: ${{ secrets.QS_SIGNING_PASSPHRASE }}
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          PW=$(openssl rand -hex 24)
-          keytool -genkeypair -keystore ks.p12 -storetype PKCS12 -storepass "$PW" -keypass "$PW" \
-            -alias quicksign -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Quick Sign"
+          ENC=android/signing/quicksign.p12.enc
+          if [ -n "${PASS:-}" ]; then
+            if [ "${#PASS}" -lt 20 ]; then
+              echo "QS_SIGNING_PASSPHRASE is shorter than 20 characters. It is all that protects the key file in this public repo: use a longer one." >&2
+              exit 1
+            fi
+            KSPW="$PASS"
+            if [ -f "$ENC" ]; then
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in "$ENC" -out ks.p12
+              echo "KEYMODE=kept" >> "$GITHUB_ENV"
+            else
+              keytool -genkeypair -keystore ks.p12 -storetype PKCS12 -storepass "$KSPW" -keypass "$KSPW" \
+                -alias quicksign -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Quick Sign"
+              mkdir -p android/signing
+              openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -pass env:PASS -in ks.p12 -out "$ENC"
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add "$ENC"
+              git commit -m "Keep the app's signing key, locked with QS_SIGNING_PASSPHRASE"
+              git -c core.fileMode=false pull --rebase --autostash origin main
+              git push origin HEAD:main
+              echo "KEYMODE=new" >> "$GITHUB_ENV"
+            fi
+          else
+            KSPW=$(openssl rand -hex 24)
+            keytool -genkeypair -keystore ks.p12 -storetype PKCS12 -storepass "$KSPW" -keypass "$KSPW" \
+              -alias quicksign -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Quick Sign"
+            echo "KEYMODE=throwaway" >> "$GITHUB_ENV"
+          fi
           IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
           "$BT/zipalign" -p -f 4 "$IN" aligned.apk
-          "$BT/apksigner" sign --ks ks.p12 --ks-pass "pass:$PW" --ks-key-alias quicksign --out quicksign.apk aligned.apk
+          "$BT/apksigner" sign --ks ks.p12 --ks-pass "pass:$KSPW" --ks-key-alias quicksign --out quicksign.apk aligned.apk
           "$BT/apksigner" verify quicksign.apk
-          FP=$(keytool -list -v -keystore ks.p12 -storepass "$PW" -alias quicksign | sed -n 's/^[[:space:]]*SHA256: //p')
+          FP=$(keytool -list -v -keystore ks.p12 -storepass "$KSPW" -alias quicksign | sed -n 's/^[[:space:]]*SHA256: //p')
           rm -f ks.p12 aligned.apk
           test -n "$FP"
           echo "FP=$FP" >> "$GITHUB_ENV"
           printf '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"com.sotrel.quicksign","sha256_cert_fingerprints":["%s"]}}]\n' "$FP" > assetlinks.json
+          case "$(grep '^KEYMODE=' "$GITHUB_ENV" | tail -1 | cut -d= -f2)" in
+            kept) NOTE="Signed with the app's own key: it installs over the old app as an update. No uninstall." ;;
+            new) NOTE="The first build with the app's own key: uninstall the old app one last time. Every later version installs over it as an update." ;;
+            *) NOTE="Signed with a throwaway key (the repo secret QS_SIGNING_PASSPHRASE is not set): uninstall the old Quick Sign app first. Saved signatures live in Chrome and stay." ;;
+          esac
+          echo "NOTE=$NOTE" >> "$GITHUB_ENV"
           ls -l quicksign.apk
       - uses: softprops/action-gh-release@v2
         with:
@@ -84,7 +127,7 @@ jobs:
             Signing key fingerprint (SHA-256), for assetlinks.json at https://michaelhomere-spec.github.io/.well-known/assetlinks.json:
             ${{ env.FP }}
 
-            A new build has a new key: uninstall the old Quick Sign app first. Saved signatures live in Chrome and stay.
+            ${{ env.NOTE }}
           files: |
             quicksign.apk
             assetlinks.json
