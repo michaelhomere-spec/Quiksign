@@ -268,3 +268,10 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .set-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: #334155; line-height: 1.45; }
 .set-warn { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 #sheetDriveNote a { color: #1d4ed8; font-weight: 600; }
+
+/* Share Quick Sign (2026-12-08) */
+.share-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid #f1f5f9; }
+.share-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.share-text b { font-size: 15px; }
+.share-text small { color: #64748b; font-size: 13px; line-height: 1.35; }
+.share-copy { flex: none; white-space: nowrap; }
