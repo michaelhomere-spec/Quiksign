@@ -36,8 +36,10 @@
   const SCRIPT_URL = new URL('apps-script/QuickSignInbox.gs', location.href).href;
   const APPS_SCRIPT_HOME = 'https://script.google.com/home';
 
-  // Filled in once the Google Cloud project exists (an OAuth client ID is not a secret).
-  const GOOGLE_CLIENT_ID = window.QUICKSIGN_GOOGLE_CLIENT_ID || '';
+  // The OAuth client of his Google Cloud project "Quick Sign" (made 2026-12-08). A client ID
+  // is not a secret: it only names the app on Google's sign-in screen. (Tests may set
+  // window.QUICKSIGN_GOOGLE_CLIENT_ID; '' turns Sign in with Google off.)
+  const GOOGLE_CLIENT_ID = window.QUICKSIGN_GOOGLE_CLIENT_ID ?? '1931387261-me5bnv8p7m21trbjl1lq2ohd39229nu3.apps.googleusercontent.com';
   const SCOPE = 'https://www.googleapis.com/auth/drive.file';
   const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
   const API = 'https://www.googleapis.com/drive/v3';
