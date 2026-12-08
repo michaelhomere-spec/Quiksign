@@ -20,8 +20,8 @@
     "path": "./quicksign.keystore",
     "alias": "quicksign"
   },
-  "appVersionName": "1.2.1",
-  "appVersionCode": 4,
+  "appVersionName": "1.2.2",
+  "appVersionCode": 5,
   "shortcuts": [],
   "generatorApp": "unknown",
   "webManifestUrl": "https://michaelhomere-spec.github.io/Quiksign/manifest.json",
@@ -66,5 +66,5 @@
   ],
   "launchHandlerClientMode": "",
   "displayOverride": [],
-  "appVersion": "1.2.1"
+  "appVersion": "1.2.2"
 }

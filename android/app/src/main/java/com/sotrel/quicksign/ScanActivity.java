@@ -2,12 +2,17 @@ package com.sotrel.quicksign;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
@@ -22,6 +27,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
 import java.util.UUID;
@@ -95,24 +101,36 @@ public class ScanActivity extends Activity {
                 while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
             }
             Uri uri = FileProvider.getUriForFile(this, getString(R.string.providerAuthority), out);
+            // A second copy in Downloads > Quick Sign (2026-12-08, third fix). Chrome posted the
+            // scan's tag with no file twice on his phone, and nothing on this side can say why.
+            // The scan now goes two ways, this app's own file and a Downloads copy (a different
+            // provider, the one Gallery and Files share from), and the page reports which
+            // arrived. If neither does, the page opens the file picker on the Downloads copy, so
+            // a scan is never lost.
+            Uri saved = saveToDownloads(out, name);
             String token = UUID.randomUUID().toString();
             prefs(this).edit()
                     .putString("token", token)
                     .putString("uri", uri.toString())
+                    .putString("uri2", saved != null ? saved.toString() : null)
                     .putLong("at", System.currentTimeMillis())
                     .apply();
-            // Handed over the way Share → Quick Sign does (2026-12-08, second fix). Open with
-            // (file handling, launchQueue) delivered no file on his phone, even with the app
-            // started afresh: Chrome reloaded the page and nothing came. Sharing posts the PDF to
-            // the page's share target as the page loads (sw.js), whether or not Quick Sign was
-            // already open. The text "quicksign-scan" tells the page it is a scan.
-            Intent open = new Intent(Intent.ACTION_SEND);
+            ArrayList<Uri> streams = new ArrayList<>();
+            streams.add(uri);
+            if (saved != null && canHandOn(saved)) streams.add(saved);
+            // Handed over the way Share -> Quick Sign does: a SEND to the launcher, which Chrome
+            // posts to the page's share target (sw.js). The text says it is a scan and whether
+            // the Downloads copy was made ("dl=1").
+            Intent open = new Intent(streams.size() > 1 ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
             open.setClassName(this, getPackageName() + ".LauncherActivity");
             open.setType("application/pdf");
-            open.putExtra(Intent.EXTRA_STREAM, uri);
-            open.putExtra(Intent.EXTRA_TEXT, SCAN_MARK);
+            if (streams.size() > 1) open.putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams);
+            else open.putExtra(Intent.EXTRA_STREAM, uri);
+            open.putExtra(Intent.EXTRA_TEXT, SCAN_MARK + " dl=" + (saved != null ? 1 : 0));
             open.putExtra(EXTRA_TOKEN, token);
-            open.setClipData(ClipData.newRawUri(name, uri));
+            ClipData clip = ClipData.newRawUri(name, uri);
+            if (saved != null) clip.addItem(new ClipData.Item(saved));
+            open.setClipData(clip);
             open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(open);
         } catch (Exception e) {
@@ -120,6 +138,56 @@ public class ScanActivity extends Activity {
             return;
         }
         finish();
+    }
+
+    /**
+     * Copies the scan to Downloads > Quick Sign (Android 10 and later; no permission needed for the
+     * app's own files there). Returns its content URI, or null if it could not be saved; the scan
+     * still goes the first way then.
+     */
+    private Uri saveToDownloads(File src, String name) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        Uri item = null;
+        try {
+            ContentResolver cr = getContentResolver();
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Quick Sign");
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            item = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (item == null) return null;
+            try (InputStream in = new java.io.FileInputStream(src);
+                 OutputStream os = cr.openOutputStream(item)) {
+                if (os == null) throw new IllegalStateException("no output");
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(item, done, null, null);
+            return item;
+        } catch (Exception e) {
+            if (item != null) {
+                try { getContentResolver().delete(item, null, null); } catch (Exception ignored) { }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The launcher hands each shared file on to Chrome with grantUriPermission, which throws for a
+     * URI this app may not grant, and that would end the whole hand-over. Try it here first; a copy
+     * that cannot be handed on stays in Downloads for the file picker.
+     */
+    private boolean canHandOn(Uri item) {
+        try {
+            grantUriPermission("com.android.chrome", item, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void fail(Exception e) {
@@ -138,8 +206,9 @@ public class ScanActivity extends Activity {
         String token = intent.getStringExtra(EXTRA_TOKEN);
         if (token == null) return false;
         SharedPreferences p = prefs(c);
+        String u = uri.toString();
         return token.equals(p.getString("token", null))
-                && uri.toString().equals(p.getString("uri", null))
+                && (u.equals(p.getString("uri", null)) || u.equals(p.getString("uri2", null)))
                 && System.currentTimeMillis() - p.getLong("at", 0) < TOKEN_LIFETIME_MS;
     }
 }
