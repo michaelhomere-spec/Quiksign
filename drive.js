@@ -417,11 +417,47 @@
       btn(cfg ? 'Inbox connection settings' : 'Connect the Gmail Inbox', () => QS.openConnect(), 'wide'));
   }
 
+  // ---------- Share Quick Sign (2026-12-08) ----------
+  // His ask: "a share the latest APK button somewhere, and I guess for Apple it would share
+  // something else". One message carries both, because the sender does not know which phone
+  // the other person has: Android gets the latest APK (the release link always names the
+  // newest build), iPhone and computers get the website, added to the Home Screen.
+  const APK_URL = 'https://github.com/michaelhomere-spec/Quiksign/releases/latest/download/quicksign.apk';
+  const SITE_URL = 'https://michaelhomere-spec.github.io/Quiksign/';
+  const SHARE_TEXT = 'Quick Sign: sign, fill and scan PDFs on your phone.\n\n' +
+    'Android: install the app from ' + APK_URL + ' (your phone asks you to allow the install).\n\n' +
+    'iPhone: open ' + SITE_URL + ' in Safari, tap Share, then Add to Home Screen.';
+  async function shareApp() {
+    if (navigator.share) {
+      try { await navigator.share({ title: 'Quick Sign', text: SHARE_TEXT }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    copy(SHARE_TEXT, 'Copied. Paste it in a text or an email');
+  }
+  async function copy(text, done) {
+    try { await navigator.clipboard.writeText(text); toast(done, 3000); }
+    catch (e) { toast('Could not copy here. Press and hold the link to copy it', 4000); }
+  }
+  function shareCard() {
+    const row = (title, sub, url) => {
+      const r = el('div', 'share-row');
+      const t = el('div', 'share-text');
+      t.append(el('b', null, title), el('small', null, sub));
+      r.append(t, btn('Copy link', () => copy(url, title + ' link copied'), 'small share-copy'));
+      return r;
+    };
+    return card('Share Quick Sign',
+      p('Send the app to someone. One message has both links, since you may not know which phone they have.'),
+      btn('Share Quick Sign', shareApp, 'primary wide'),
+      row('Android', 'The app, always the newest version', APK_URL),
+      row('iPhone or computer', 'The website: in Safari, Share → Add to Home Screen', SITE_URL));
+  }
+
   function render() {
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
-    body.append(driveCard(), inboxCard());
+    body.append(driveCard(), inboxCard(), shareCard());
   }
 
   QS.hooks.openSettings = openSettings;
