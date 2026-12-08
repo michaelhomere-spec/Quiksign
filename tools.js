@@ -543,8 +543,8 @@
     if (look !== 'original' && !(await setLook(look))) return;
     toast(look === 'original' ? 'Your scan is open' : `Scan cleaned up: ${lookName(look)}`, 7000, { label: 'Change look', fn: openLook });
   };
-  QS.hooks.noScan = () => {
-    toast('Your scan did not come through. Please scan again.', 10000, { label: 'Scan again', fn: () => $('scanBtn').click() });
+  QS.hooks.noScan = (why) => {
+    toast('Your scan did not come through' + (why ? ': ' + why : '') + '. Please scan again.', 15000, { label: 'Scan again', fn: () => $('scanBtn').click() });
   };
 
   let photos = [];          // [{ canvas, thumb }]
