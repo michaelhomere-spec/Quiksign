@@ -1,7 +1,7 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v21';
+const VERSION = 'v22';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
@@ -10,6 +10,23 @@ const SHELL = [
   './vendor/qpdf/qpdf.js', './vendor/qpdf/qpdf.wasm',
   './icons/icon-192.png', './icons/icon-512.png'
 ];
+
+// What a share brought (2026-12-08, temporary, like QS.report in app.js): one row to the
+// BlueKeys error log. The form's field names, the file's type and size, never its name or
+// contents. Only from the live site. Remove once scans work.
+const REPORT_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtZXZ1ZXhxdmJram1wdHBiemJtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjExNjA2MDgsImV4cCI6MjA3NjczNjYwOH0.x8OkTCqcjCCo_K-Gy2eWWmbUI_A0GB4ATSYdHoCWWmU';
+function report(step, detail) {
+  if (self.location.hostname !== 'michaelhomere-spec.github.io') return Promise.resolve();
+  return fetch('https://lmevuexqvbkjmptpbzbm.supabase.co/rest/v1/error_logs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: REPORT_KEY, Authorization: 'Bearer ' + REPORT_KEY, Prefer: 'return=minimal' },
+    body: JSON.stringify({
+      error_message: 'quicksign ' + step, error_source: 'quicksign', component_name: step,
+      category: 'quicksign-scan', severity: 'info', route: 'sw ' + VERSION,
+      browser_info: JSON.stringify({ ua: self.navigator.userAgent }), error_stack: JSON.stringify(detail || {})
+    })
+  }).catch(() => {});
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -30,9 +47,16 @@ self.addEventListener('fetch', (e) => {
   // A PDF shared from another app arrives here as a POST.
   if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     e.respondWith((async () => {
-      let scan = false, got = '';
+      let scan = false, got = '', seen = {};
       try {
         const form = await e.request.formData();
+        const f0 = form.get('file');
+        seen = {
+          fields: Array.from(form.keys()),
+          text: form.get('text') === 'quicksign-scan' ? 'scan' : (form.get('text') ? 'other' : 'none'),
+          file: f0 && typeof f0 !== 'string' ? { type: f0.type, size: f0.size, named: !!f0.name } : (f0 ? 'string' : null),
+          contentType: (e.request.headers.get('content-type') || '').split(';')[0]
+        };
         // The app's scanner shares its PDF with the text "quicksign-scan" (ScanActivity).
         scan = form.get('text') === 'quicksign-scan';
         const file = form.get('file');
@@ -49,7 +73,8 @@ self.addEventListener('fetch', (e) => {
             }
           }));
         }
-      } catch (err) { got = 'unreadable'; }
+      } catch (err) { got = 'unreadable'; seen.error = String(err && err.message || err).slice(0, 200); }
+      e.waitUntil(report(scan ? 'sw-scan-post' : 'sw-share-post', Object.assign(seen, { got: got || 'stored' })));
       const to = new URL('./', self.registration.scope);
       to.searchParams.set('shared', '1');
       if (scan) to.searchParams.set('scanned', 'share');
