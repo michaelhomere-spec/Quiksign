@@ -1304,8 +1304,10 @@
     select(null); busy('Creating PDF…');
     try {
       const out = await buildPdf();
-      saveNow({ exported: Date.now() });
-      openSheet([new File([out], baseName() + '-signed.pdf', { type: 'application/pdf' })], 'PDF ready');
+      await saveNow({ exported: Date.now() });
+      const file = new File([out], baseName() + '-signed.pdf', { type: 'application/pdf' });
+      openSheet([file], 'PDF ready');
+      if (QS.hooks.afterExport) QS.hooks.afterExport(file, { source: 'export', docId });
     } catch (err) { console.error(err); toast('PDF export failed: ' + (err.message || err)); }
     finally { busy(''); }
   };
@@ -1342,7 +1344,9 @@
       const j = await apiPost({ action: 'complete', id: docInbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out) });
       await saveNow({ completed: Date.now(), exported: Date.now() });
       busy(''); toast('Sent back to ' + shortFrom(j.to) + ' ✓', 3500);
+      const done = { file: new File([out], baseName() + '-signed.pdf', { type: 'application/pdf' }), docId };
       closeEditor();
+      if (QS.hooks.afterExport) QS.hooks.afterExport(done.file, { source: 'complete', docId: done.docId });
     } catch (e) { busy(''); toast('Could not send: ' + e.message, 5000); }
   };
 
@@ -1356,6 +1360,7 @@
     $('sheetPdfOpts').hidden = !(one && one.type === 'application/pdf' && QS.hooks.pdfOptions);
     $('sheetShare').hidden = !(navigator.canShare && navigator.canShare({ files }));
     $('sheet').hidden = false;
+    if (QS.hooks.sheetOpened) QS.hooks.sheetOpened(files);
   }
   $('sheetClose').onclick = () => { $('sheet').hidden = true; };
   $('sheetShare').onclick = async () => {
@@ -1418,7 +1423,11 @@
     placeMark, placeStamp, replaceDocument, undoInfo, undoLast, getRecord, patchRecord, saveNewDoc,
     setSettings(patch) { settings = { ...settings, ...patch }; renderExtras(); scheduleSave(); },
     getExportFiles: () => exportFiles,
-    currentScreen
+    currentScreen,
+    // for drive.js (Settings, Google Drive): the Gmail script connection and saved documents
+    api, apiPost, getInbox, toB64, readJSON, writeJSON, openConnect, shortFrom,
+    getDoc: (id) => (id ? DB.get(id) : Promise.resolve(null)),
+    async patchDoc(id, patch) { const d = id && await DB.get(id); if (d) { Object.assign(d, patch); await DB.put(d); } }
   });
 
   // ---------- start ----------

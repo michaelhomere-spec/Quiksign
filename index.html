@@ -17,10 +17,15 @@
         <h1>Quick Sign</h1>
         <p>Sign, fill and send PDFs</p>
       </div>
-      <button id="trashBtn" class="icon-round" aria-label="Trash">
-        <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
-        <span id="trashCount" class="count" hidden></span>
-      </button>
+      <div class="head-acts">
+        <button id="settingsBtn" class="icon-round" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+        <button id="trashBtn" class="icon-round" aria-label="Trash">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+          <span id="trashCount" class="count" hidden></span>
+        </button>
+      </div>
     </header>
     <div class="home-body">
       <button id="openBtn" class="hero">
@@ -83,6 +88,16 @@
       <div id="inboxList" class="sig-list"></div>
       <button id="inboxSettings" class="ghost small">Inbox connection settings</button>
     </div>
+  </section>
+
+  <!-- Settings: Google Drive, Gmail Inbox (filled in by drive.js) -->
+  <section id="settings" class="screen" hidden>
+    <header class="bar">
+      <button id="settingsBack" class="ghost">‹ Back</button>
+      <h1>Settings</h1>
+      <span></span>
+    </header>
+    <div id="settingsBody" class="home-body"></div>
   </section>
 
   <!-- Connect inbox -->
@@ -202,6 +217,8 @@
       <div class="col">
         <button id="sheetShare" class="primary big">Share</button>
         <button id="sheetSave" class="big">Save to phone</button>
+        <button id="sheetDrive" class="big" hidden>Save to Google Drive</button>
+        <p id="sheetDriveNote" class="muted small center" hidden></p>
         <div id="sheetPdfOpts" class="two" hidden>
           <button id="sheetSmaller">Make smaller</button>
           <button id="sheetLock">Add password</button>
@@ -273,5 +290,6 @@
   <script src="vendor/pdf-lib.min.js"></script>
   <script src="app.js"></script>
   <script src="tools.js"></script>
+  <script src="drive.js"></script>
 </body>
 </html>
