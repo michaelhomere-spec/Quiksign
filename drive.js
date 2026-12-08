@@ -1,62 +1,202 @@
 /* Quick Sign: Settings and Google Drive (2026-12-08).
 
    His ask: "Is there a way to save docs to drive from this app. In settings there should be
-   a link to Google drive option for storage."
+   a link to Google drive option for storage." Then, for people he gives the app to: "You can
+   build it" (Sign in with Google, so they connect Drive in one tap).
 
-   How: through the Gmail script the Inbox already uses (apps-script/QuickSignInbox.gs, which
-   runs in his own Google account), so there is no second Google sign-in and no Google Cloud
-   project. The script's "drive" action finds or makes the folder; "save" puts a PDF in it.
-   A script from before this answers "unknown action", and Settings shows the one update to
-   make (paste the new script, deploy a new version, allow Drive).
+   Two ways to reach Drive; Settings offers the first when it exists:
+   1. Sign in with Google (GOOGLE_CLIENT_ID below). Google's own sign-in page, then the
+      app saves straight to Drive. Access is "drive.file": only files Quick Sign itself
+      makes, never the rest of their Drive. No server: the sign-in comes back to this page
+      with a one-hour access key (OAuth for client-side web apps). After an hour, the next
+      save asks for one tap; Google answers at once without a screen when it can
+      (prompt=none). A save never leaves the export screen by itself: the person decides
+      when to go to Google, so the Share button is never pulled away from them.
+   2. Through the Gmail Inbox script (apps-script/QuickSignInbox.gs, "drive" and "save"),
+      for someone who already set the script up. A script from before Drive answers
+      "unknown action" and Settings shows the one update to make.
 
-   Rules:
-   - One folder, "Quick Sign" unless he types another. PDFs only.
-   - Saved automatically when he exports a PDF or taps Complete, while "Save automatically"
-     is on (on when he connects, as he asked for storage); "Save to Google Drive" on the
-     export screen saves by hand either way.
-   - Saving the same document again replaces its earlier copy in that folder (the old one
-     goes to the Drive trash, only after the new one is saved). The document remembers its
-     copy (doc.drive).
-   - A failed save says why, on the export screen or in a message, and nothing is lost: the
-     PDF is still on the phone.
-   - These settings are kept on this phone. Nothing leaves the phone except to his own script. */
+   Rules, either way:
+   - One folder, "Quick Sign" unless they type another. PDFs only, 30 MB at most.
+   - Save automatically (on when connected): every PDF exported or completed. Saving the
+     same document again replaces its earlier copy (Google: the same file, new contents;
+     script: the old copy goes to the Drive trash after the new one is saved).
+   - A save that could not happen says why; the PDF is still on the phone. A save waiting
+     for a sign-in is kept with its document and sent after the sign-in.
+   - These settings and the access key are kept on this phone only. */
 (() => {
   'use strict';
   const QS = window.QS;
   const { $, el, btn, toast } = QS;
   const KEY = 'qs.drive';
+  const TOKEN_KEY = 'qs.driveToken';
+  const AUTH_KEY = 'qs.driveAuth';
   const DEFAULT_FOLDER = 'Quick Sign';
   const MAX_BYTES = 30 * 1024 * 1024;
   const SCRIPT_URL = new URL('apps-script/QuickSignInbox.gs', location.href).href;
   const APPS_SCRIPT_HOME = 'https://script.google.com/home';
 
+  // Filled in once the Google Cloud project exists (an OAuth client ID is not a secret).
+  const GOOGLE_CLIENT_ID = window.QUICKSIGN_GOOGLE_CLIENT_ID || '';
+  const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+  const API = 'https://www.googleapis.com/drive/v3';
+  const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+  const FOLDER_MIME = 'application/vnd.google-apps.folder';
+  const REDIRECT_URI = new URL('./', location.href).href;
+  const googleReady = () => !!GOOGLE_CLIENT_ID;
+
   const get = () => QS.readJSON(KEY) || {};
   const set = (patch) => QS.writeJSON(KEY, { ...get(), ...patch });
+  const forget = (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } };
   const folderOf = () => get().folder || DEFAULT_FOLDER;
-  const isOn = () => !!(get().on && QS.getInbox());
+  // A connection made before Sign in with Google existed has no method: it is the script.
+  const methodOf = () => get().method || (get().on ? 'script' : '');
+  const viaGoogle = () => methodOf() === 'google';
+  const isOn = () => !!(get().on && (viaGoogle() ? googleReady() : QS.getInbox()));
   const isOutdated = (e) => /unknown action/i.test(String(e && e.message));
+  const needsSignIn = (e) => !!(e && e.signIn);
+  const signInError = () => Object.assign(new Error('Google wants you to sign in again'), { signIn: true });
+  const cleanFolder = (n) => String(n || '').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || DEFAULT_FOLDER;
+  const randomHex = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  QS.hooks.go = QS.hooks.go || ((url) => location.assign(url));
 
-  // ---------- talking to the script ----------
-  async function connect(folder) {
-    const j = await QS.api('drive', { folder });
-    set({ on: true, folder: j.folder, folderUrl: j.folderUrl, email: j.email, auto: get().auto !== false, outdated: false });
+  // ---------- Sign in with Google ----------
+  const token = () => { const t = QS.readJSON(TOKEN_KEY); return t && t.token && t.exp > Date.now() + 60000 ? t.token : null; };
+  function signIn({ silent = false, first = false, then = 'pending' } = {}) {
+    const state = randomHex();
+    QS.writeJSON(AUTH_KEY, { state, then, silent, at: Date.now() });
+    const q = new URLSearchParams({ client_id: GOOGLE_CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state });
+    if (silent) q.set('prompt', 'none');
+    else if (first) q.set('prompt', 'select_account');
+    if (get().email) q.set('login_hint', get().email);
+    QS.hooks.go(AUTH_URL + '?' + q.toString());
+  }
+  // Google sends the person back here with #access_token=… or #error=…
+  function readReturn() {
+    if (!/(^#|&)(access_token|error)=/.test(location.hash)) return null;
+    const h = new URLSearchParams(location.hash.slice(1));
+    const pend = QS.readJSON(AUTH_KEY);
+    if (!pend || h.get('state') !== pend.state) return null; // not a sign-in this phone started
+    history.replaceState(null, '', location.pathname + location.search);
+    forget(AUTH_KEY);
+    const tok = h.get('access_token');
+    if (tok) {
+      QS.writeJSON(TOKEN_KEY, { token: tok, exp: Date.now() + (Number(h.get('expires_in')) || 3600) * 1000 });
+      return { ok: true, then: pend.then };
+    }
+    return { ok: false, error: h.get('error') || 'unknown', silent: pend.silent, then: pend.then };
+  }
+
+  async function gapi(url, opts = {}) {
+    const t = token();
+    if (!t) throw signInError();
+    const res = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
+    if (res.status === 401) { forget(TOKEN_KEY); throw signInError(); }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error((j.error && j.error.message) || 'Google Drive answered ' + res.status), { status: res.status });
     return j;
   }
-  async function save(file, docId) {
-    if (file.size > MAX_BYTES) throw new Error(`This PDF is ${QS.fmtSize(file.size)}. Drive saving takes 30 MB at most: tap Make smaller first`);
+  async function googleFolder() {
+    const name = cleanFolder(folderOf());
+    const d = get();
+    if (d.folderId && d.folder === name) {
+      try {
+        const f = await gapi(`${API}/files/${encodeURIComponent(d.folderId)}?fields=id,name,trashed,webViewLink`);
+        if (!f.trashed) return f;
+      } catch (e) { if (needsSignIn(e)) throw e; /* gone: find or make it again */ }
+    }
+    // drive.file only ever sees folders Quick Sign made, so this finds Quick Sign's own folder.
+    const q = `name = '${name.replace(/['\\]/g, '\\$&')}' and mimeType = '${FOLDER_MIME}' and trashed = false and 'root' in parents`;
+    const list = await gapi(`${API}/files?q=${encodeURIComponent(q)}&fields=files(id,name,webViewLink)&spaces=drive`);
+    let f = list.files && list.files[0];
+    if (!f) {
+      f = await gapi(`${API}/files?fields=id,name,webViewLink`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: ['root'] })
+      });
+    }
+    set({ folder: f.name, folderId: f.id, folderUrl: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}` });
+    return f;
+  }
+  function multipart(meta, file) {
+    const b = 'quicksign' + randomHex();
+    const body = new Blob([
+      `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/pdf\r\n\r\n`,
+      file, `\r\n--${b}--\r\n`
+    ]);
+    return { body, type: 'multipart/related; boundary=' + b };
+  }
+  async function saveGoogle(file, docId) {
+    const folder = await googleFolder();
+    const doc = await QS.getDoc(docId).catch(() => null);
+    const prev = doc && doc.drive && doc.drive.method === 'google' ? doc.drive.id : '';
+    let j = null, replaced = false;
+    if (prev) {
+      try {
+        const m = multipart({ name: file.name }, file);
+        j = await gapi(`${UPLOAD}/files/${encodeURIComponent(prev)}?uploadType=multipart&fields=id,name,webViewLink,trashed`, { method: 'PATCH', headers: { 'Content-Type': m.type }, body: m.body });
+        if (j.trashed) j = null; else replaced = true;
+      } catch (e) { if (needsSignIn(e)) throw e; j = null; /* deleted in Drive: save a new one */ }
+    }
+    if (!j) {
+      const m = multipart({ name: file.name, mimeType: 'application/pdf', parents: [folder.id] }, file);
+      j = await gapi(`${UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body });
+    }
+    const url = j.webViewLink || `https://drive.google.com/file/d/${j.id}/view`;
+    if (docId) await QS.patchDoc(docId, { drive: { method: 'google', id: j.id, url, at: Date.now() }, drivePending: null }).catch(() => {});
+    return { id: j.id, url, name: j.name || file.name, folder: get().folder, folderUrl: get().folderUrl, replaced };
+  }
+  async function googleEmail() {
+    try { const a = await gapi(`${API}/about?fields=user(emailAddress)`); return (a.user && a.user.emailAddress) || ''; }
+    catch (e) { if (needsSignIn(e)) throw e; return ''; }
+  }
+
+  // A save waiting for a sign-in is kept with its document.
+  async function keepPending(file, docId) {
+    if (!docId) return false;
+    await QS.patchDoc(docId, { drivePending: file, drivePendingAt: Date.now() });
+    return true;
+  }
+  async function sendPending() {
+    let docs = [];
+    try { docs = (await QS.allDocs()).filter((d) => d.drivePending && !d.deletedAt); } catch (e) { return; }
+    let sent = 0, last = null;
+    for (const d of docs) {
+      const f = d.drivePending;
+      const file = f instanceof File ? f : new File([f], (d.name || 'document').replace(/\.pdf$/i, '') + '-signed.pdf', { type: 'application/pdf' });
+      try { last = await saveGoogle(file, d.id); sent++; }
+      catch (e) { if (needsSignIn(e)) return; toast('Not saved to Drive: ' + e.message, 6000); }
+    }
+    if (sent) toast(sent === 1 ? `Saved to Google Drive, "${last.folder}"` : `Saved ${sent} PDFs to Google Drive, "${last.folder}"`, 4000);
+  }
+
+  // ---------- Gmail script ----------
+  async function connectScript(folder) {
+    const j = await QS.api('drive', { folder });
+    set({ method: 'script', on: true, folder: j.folder, folderUrl: j.folderUrl, email: j.email, auto: get().auto !== false, outdated: false });
+    return j;
+  }
+  async function saveScript(file, docId) {
     const doc = await QS.getDoc(docId).catch(() => null);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const j = await QS.apiPost({ action: 'save', folder: folderOf(), name: file.name, pdf: QS.toB64(bytes), replaceId: (doc && doc.drive && doc.drive.id) || '' });
+    const prev = doc && doc.drive && doc.drive.method !== 'google' ? doc.drive.id : '';
+    const j = await QS.apiPost({ action: 'save', folder: folderOf(), name: file.name, pdf: QS.toB64(bytes), replaceId: prev || '' });
     set({ folder: j.folder, folderUrl: j.folderUrl });
-    if (docId) await QS.patchDoc(docId, { drive: { id: j.id, url: j.url, at: Date.now() } }).catch(() => {});
+    if (docId) await QS.patchDoc(docId, { drive: { method: 'script', id: j.id, url: j.url, at: Date.now() } }).catch(() => {});
     return j;
+  }
+
+  async function save(file, docId) {
+    if (file.size > MAX_BYTES) throw new Error(`This PDF is ${QS.fmtSize(file.size)}. Drive saving takes 30 MB at most: tap Make smaller first`);
+    return viaGoogle() ? saveGoogle(file, docId) : saveScript(file, docId);
   }
 
   // ---------- the export screen ----------
-  let sheetFile = null, sheetDocId = null, savedUrl = null;
+  let sheetFile = null, sheetDocId = null, savedUrl = null, sheetWantsSignIn = false;
   QS.hooks.sheetOpened = (files) => {
     const one = files.length === 1 && files[0].type === 'application/pdf' ? files[0] : null;
-    sheetFile = one; savedUrl = null;
+    sheetFile = one; savedUrl = null; sheetWantsSignIn = false;
     sheetDocId = QS.state().docId;
     $('sheetDrive').hidden = !one;
     $('sheetDrive').disabled = false;
@@ -87,14 +227,26 @@
       note(`Saved in "${j.folder}"${j.replaced ? ', replacing the earlier copy' : ''}.`, { label: 'Open folder', url: j.folderUrl });
     } catch (e) {
       if (sheetFile !== file) return;
-      b.disabled = false; b.textContent = 'Save to Google Drive';
+      b.disabled = false;
+      if (needsSignIn(e)) {
+        sheetWantsSignIn = true;
+        b.textContent = 'Sign in and save to Drive';
+        note('Not saved yet: Google asks you to sign in again (it does every hour). Share it first if you need to: signing in goes to Google, then back to your home screen, where it saves.');
+        return;
+      }
+      b.textContent = 'Save to Google Drive';
       if (isOutdated(e)) { set({ outdated: true }); note('Not saved: your Gmail script needs one update. Open Settings to see how.'); }
       else note('Not saved to Drive: ' + e.message);
     }
   }
-  $('sheetDrive').onclick = () => {
+  $('sheetDrive').onclick = async () => {
     if (savedUrl) { window.open(savedUrl, '_blank', 'noopener'); return; }
     if (!isOn()) { $('sheet').hidden = true; openSettings(); toast('Set up Google Drive first', 3500); return; }
+    if (sheetWantsSignIn) {
+      if (!(await keepPending(sheetFile, sheetDocId))) { note('Open this PDF from your documents and try again.'); return; }
+      signIn({ silent: true });
+      return;
+    }
     saveFromSheet();
   };
 
@@ -106,13 +258,17 @@
       const j = await save(file, docId);
       toast(`Saved a copy in Google Drive, "${j.folder}"`, 3500);
     } catch (e) {
+      if (needsSignIn(e) && await keepPending(file, docId)) {
+        toast('Sent. To save a copy in Drive, sign in to Google again', 8000, { label: 'Sign in', fn: () => signIn({ silent: true }) });
+        return;
+      }
       toast(isOutdated(e) ? 'Sent, but not saved to Drive: your Gmail script needs one update (see Settings)' : 'Sent, but not saved to Drive: ' + e.message, 6000);
     }
   };
 
   // ---------- Settings ----------
-  let editingFolder = false, busyNow = '', lastError = '';
-  function openSettings() { editingFolder = false; lastError = ''; QS.show('settings'); render(); }
+  let editingFolder = false, busyNow = '', lastError = '', wantScript = false;
+  function openSettings() { editingFolder = false; lastError = ''; wantScript = false; QS.show('settings'); render(); }
   $('settingsBtn').onclick = openSettings;
   $('settingsBack').onclick = () => QS.show('home');
 
@@ -123,40 +279,68 @@
   };
   const p = (text, cls = 'set-text') => el('p', cls, text);
   const link = (label, url, cls = 'set-link') => { const a = el('a', cls, label); a.href = url; a.target = '_blank'; a.rel = 'noopener'; return a; };
+  function folderField() {
+    const input = el('input'); input.id = 'driveFolder'; input.value = folderOf(); input.maxLength = 100; input.autocomplete = 'off';
+    const fld = el('label', 'fld'); fld.append(document.createTextNode('Folder in My Drive'), input);
+    return { fld, value: () => cleanFolder(input.value) };
+  }
 
-  async function tryConnect(folder) {
+  async function tryScript(folder) {
     busyNow = 'Connecting to Google Drive…'; lastError = ''; render();
     try {
-      await connect(folder);
-      busyNow = ''; editingFolder = false; render();
+      await connectScript(folder);
+      busyNow = ''; editingFolder = false; wantScript = false; render();
       toast('Google Drive connected', 2500);
     } catch (e) {
       busyNow = '';
-      if (isOutdated(e)) set({ outdated: true });
+      if (isOutdated(e)) set({ outdated: true, method: 'script' });
       else lastError = 'Could not connect: ' + e.message;
       render();
     }
   }
+  async function useGoogleFolder(name) {
+    set({ folder: name, folderId: '' });
+    if (!token()) { signIn({ then: 'settings' }); return; }
+    busyNow = 'Opening the folder in Google Drive…'; render();
+    try { await googleFolder(); busyNow = ''; editingFolder = false; render(); toast('Saving to "' + get().folder + '"', 2500); }
+    catch (e) { busyNow = ''; if (needsSignIn(e)) { signIn({ then: 'settings' }); return; } lastError = 'Could not use that folder: ' + e.message; render(); }
+  }
 
   function driveCard() {
     const d = get();
+    if (busyNow) return card('Google Drive', p(busyNow, 'set-text muted'));
+    if (d.on && !editingFolder && isOn()) return connectedCard(d);
+    if (googleReady() && !wantScript && methodOf() !== 'script') {
+      const f = folderField();
+      return card('Google Drive',
+        p('Save your signed PDFs to a folder in your Google Drive. Quick Sign can only see the files it saves there, nothing else in your Drive.'),
+        f.fld,
+        lastError ? p(lastError, 'set-text err') : null,
+        btn(d.on ? 'Use this folder' : 'Sign in with Google', () => {
+          if (d.on && viaGoogle()) { useGoogleFolder(f.value()); return; }
+          set({ folder: f.value(), folderId: '' }); signIn({ first: true, then: 'settings' });
+        }, 'primary wide'),
+        d.on ? btn('Cancel', () => { editingFolder = false; render(); }, 'ghost wide') : null,
+        !d.on && QS.getInbox() ? btn('Save through my Gmail script instead', () => { wantScript = true; render(); }, 'ghost small wide') : null);
+    }
+    // through the Gmail script
     if (!QS.getInbox()) {
       return card('Google Drive',
         p('Saving to Drive uses your Gmail Inbox connection (the Quick Sign script in your Google account), so connect the Inbox first.'),
-        btn('Connect the Gmail Inbox', () => QS.openConnect(), 'primary wide'));
+        btn('Connect the Gmail Inbox', () => QS.openConnect(), 'primary wide'),
+        wantScript ? btn('Back', () => { wantScript = false; render(); }, 'ghost wide') : null);
     }
-    if (busyNow) return card('Google Drive', p(busyNow, 'set-text muted'));
     if (d.outdated && !d.on) return updateCard();
-    if (!d.on || editingFolder) {
-      const input = el('input'); input.id = 'driveFolder'; input.value = folderOf(); input.maxLength = 100; input.autocomplete = 'off';
-      const fld = el('label', 'fld'); fld.append(document.createTextNode('Folder in My Drive'), input);
-      return card('Google Drive',
-        p('Save your signed PDFs to a folder in your Google Drive. It uses your Gmail connection, so there is nothing new to sign in to.'),
-        fld,
-        lastError ? p(lastError, 'set-text err') : null,
-        btn(d.on ? 'Use this folder' : 'Connect Google Drive', () => tryConnect(input.value.trim() || DEFAULT_FOLDER), 'primary wide'),
-        d.on ? btn('Cancel', () => { editingFolder = false; render(); }, 'ghost wide') : null);
-    }
+    const f = folderField();
+    return card('Google Drive',
+      p('Save your signed PDFs to a folder in your Google Drive. It uses your Gmail connection, so there is nothing new to sign in to.'),
+      f.fld,
+      lastError ? p(lastError, 'set-text err') : null,
+      btn(d.on ? 'Use this folder' : 'Connect Google Drive', () => tryScript(f.value()), 'primary wide'),
+      d.on ? btn('Cancel', () => { editingFolder = false; render(); }, 'ghost wide') : null,
+      wantScript ? btn('Back', () => { wantScript = false; render(); }, 'ghost wide') : null);
+  }
+  function connectedCard(d) {
     const who = d.email ? `${d.email}'s Drive` : 'your Drive';
     const status = el('p', 'set-text');
     status.append(document.createTextNode('Saving to '), el('b', null, d.folder || DEFAULT_FOLDER), document.createTextNode(` in ${who}.`));
@@ -170,16 +354,21 @@
       status,
       d.folderUrl ? link('Open the folder in Google Drive', d.folderUrl, 'set-link primary-link') : null,
       sw,
-      p('PDFs only. Your PDFs also stay on this phone.', 'set-text muted'),
-      d.outdated ? updateNote() : null,
+      p(methodOf() === 'google'
+        ? 'PDFs only. Your PDFs also stay on this phone. Google keeps you signed in for an hour at a time; after that, a save asks for one tap.'
+        : 'PDFs only. Your PDFs also stay on this phone.', 'set-text muted'),
+      d.outdated && methodOf() === 'script' ? updateNote() : null,
       btn('Change folder', () => { editingFolder = true; render(); }, 'wide'),
       btn('Stop saving to Drive', () => {
         if (!confirm('Stop saving to Google Drive on this phone? What is already in Drive stays there.')) return;
-        set({ on: false }); render(); toast('Stopped saving to Drive');
+        const t = token();
+        if (t && methodOf() === 'google') fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
+        forget(TOKEN_KEY);
+        set({ on: false, method: '', folderId: '' }); render(); toast('Stopped saving to Drive');
       }, 'ghost wide danger-btn'));
   }
 
-  // The script in his Google account is from before Drive saving.
+  // The script in their Google account is from before Drive saving.
   function updateSteps() {
     const ol = el('ol', 'set-steps');
     [
@@ -198,7 +387,8 @@
       btn('Copy the updated script', copyScript, 'primary wide'),
       link('Open script.google.com', APPS_SCRIPT_HOME),
       lastError ? p(lastError, 'set-text err') : null,
-      btn('Check again', () => tryConnect(folderOf()), 'wide'));
+      btn('Check again', () => tryScript(folderOf()), 'wide'),
+      googleReady() ? btn('Sign in with Google instead', () => { set({ outdated: false, method: '' }); wantScript = false; render(); }, 'ghost small wide') : null);
   }
   function updateNote() {
     const wrap = el('div', 'set-warn');
@@ -233,4 +423,35 @@
   }
 
   QS.hooks.openSettings = openSettings;
+
+  // ---------- back from Google's sign-in page ----------
+  (async () => {
+    const back = readReturn();
+    if (!back) {
+      if (viaGoogle() && get().on && token()) sendPending(); // saves left waiting while signed in elsewhere
+      return;
+    }
+    if (back.ok) {
+      try {
+        const email = await googleEmail();
+        if (!get().on || !viaGoogle()) set({ auto: true });
+        set({ method: 'google', on: true, outdated: false, ...(email ? { email } : {}) });
+        await googleFolder();
+        if (back.then === 'settings') { openSettings(); toast('Google Drive connected', 2500); }
+        await sendPending();
+      } catch (e) {
+        openSettings();
+        lastError = 'Signed in, but Google Drive did not answer: ' + e.message; render();
+      }
+      return;
+    }
+    // Google could not answer without a screen: show its screen.
+    if (back.silent && /interaction_required|login_required|consent_required|account_selection_required/.test(back.error)) {
+      signIn({ then: back.then });
+      return;
+    }
+    openSettings();
+    lastError = back.error === 'access_denied' ? 'Google Drive was not connected: Google sign-in was cancelled.' : 'Google sign-in did not finish: ' + back.error;
+    render();
+  })();
 })();
