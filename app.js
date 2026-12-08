@@ -615,17 +615,24 @@
   }
 
   async function loadShared() {
-    if (!new URLSearchParams(location.search).has('shared')) return;
+    const q = new URLSearchParams(location.search);
+    if (!q.has('shared')) return;
+    // ?scanned=share: the app's scanner sent it (sw.js read its tag), so it gets the scan look.
+    const scanned = q.has('scanned');
     history.replaceState(null, '', location.pathname);
     try {
       const cache = await caches.open(SHARE_CACHE);
       const key = new URL('shared.pdf', location.href).href;
       const res = await cache.match(key);
-      if (!res) { toast('Shared file not found'); return; }
+      if (!res) {
+        if (scanned && QS.hooks.noScan) QS.hooks.noScan(); else toast('Shared file not found');
+        return;
+      }
       const name = decodeURIComponent(res.headers.get('x-file-name') || 'document.pdf');
       const bytes = new Uint8Array(await res.arrayBuffer());
       await cache.delete(key);
-      openPdf(bytes, name);
+      await openPdf(bytes, name);
+      if (scanned && QS.hooks.scanArrived) await QS.hooks.scanArrived();
     } catch (err) { console.error(err); toast('Could not read shared file'); }
   }
 
@@ -1458,7 +1465,8 @@
   // scan is on its way, so a scan that does not arrive is said, not left silent.
   if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'function') {
     const launch = new URLSearchParams(location.search);
-    const scanned = launch.has('scanned'), marked = scanned || launch.has('opened');
+    // A scan that came through Share is loadShared's (?shared=1&scanned=share), not this one's.
+    const scanned = launch.has('scanned') && !launch.has('shared'), marked = scanned || launch.has('opened');
     let arrived = false;
     const unmark = () => { if (marked && new URLSearchParams(location.search).has(scanned ? 'scanned' : 'opened')) history.replaceState(null, '', location.pathname); };
     if (marked) {
@@ -1467,6 +1475,8 @@
         unmark();
         console.warn('Quick Sign: a ' + (scanned ? 'scan' : 'file') + ' launch arrived with no file');
         if (scanned && QS.hooks.noScan) QS.hooks.noScan();
+        // Open with delivered nothing (seen on his phone for scans, 2026-12-08): say what works.
+        else if (!scanned) toast('That PDF did not come through. In the other app, use Share → Quick Sign instead.', 10000);
       }, 8000);
     }
     window.launchQueue.setConsumer(async (params) => {

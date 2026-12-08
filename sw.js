@@ -1,7 +1,7 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v17';
+const VERSION = 'v18';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
@@ -30,8 +30,11 @@ self.addEventListener('fetch', (e) => {
   // A PDF shared from another app arrives here as a POST.
   if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     e.respondWith((async () => {
+      let scan = false;
       try {
         const form = await e.request.formData();
+        // The app's scanner shares its PDF with the text "quicksign-scan" (ScanActivity).
+        scan = form.get('text') === 'quicksign-scan';
         const file = form.get('file');
         if (file) {
           const cache = await caches.open(SHARE_CACHE);
@@ -43,7 +46,7 @@ self.addEventListener('fetch', (e) => {
           }));
         }
       } catch (err) { /* fall through to app */ }
-      return Response.redirect(new URL('./?shared=1', self.registration.scope).href, 303);
+      return Response.redirect(new URL(scan ? './?shared=1&scanned=share' : './?shared=1', self.registration.scope).href, 303);
     })());
     return;
   }
