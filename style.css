@@ -240,3 +240,11 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .qr-result { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; border-radius: 18px 18px 0 0; padding: 20px; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 .qr-result p { margin: 0 0 8px; }
 .qr-text { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; margin-bottom: 14px !important; }
+
+/* dismissing Waiting for you (2026-12-08) */
+.toast-act { background: transparent; border: none; color: #93c5fd; font-weight: 700; font-size: 15px; padding: 6px 4px 6px 14px; min-height: 0; }
+.inbox-row { display: flex; align-items: center; padding: 0; }
+.inbox-pick { flex: 1; min-width: 0; border: none; background: transparent; text-align: left; padding: 10px 12px; border-radius: 12px; }
+.inbox-row.dismissed { opacity: .75; }
+.bring-back { flex: none; margin-right: 8px; white-space: nowrap; }
+.dismissed-toggle { align-self: center; }

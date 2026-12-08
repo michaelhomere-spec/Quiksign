@@ -39,8 +39,14 @@
     if (id !== 'home' && !history.state) history.pushState({ qs: 1 }, '');
     if (id === 'home') { refreshHome(); if (history.state) history.back(); }
   }
-  const toast = (msg, ms = 2500) => {
+  // action: { label, fn } adds one button to the message (Undo).
+  const toast = (msg, ms = 2500, action) => {
     const t = $('toast'); t.textContent = msg; t.hidden = false;
+    if (action) {
+      const b = document.createElement('button'); b.className = 'toast-act'; b.textContent = action.label;
+      b.onclick = () => { clearTimeout(toast._t); t.hidden = true; action.fn(); };
+      t.append(b);
+    }
     clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
   };
   const busy = (msg) => { $('busyMsg').textContent = msg || 'Working…'; $('busy').hidden = !msg; };
@@ -96,6 +102,16 @@
     return j;
   }
   const shortFrom = (f) => (f || '').replace(/<.*>/, '').replace(/"/g, '').trim() || f || '';
+
+  // Dismissed (2026-12-08, his ask: "a way to dismiss the waiting for you docs if needed").
+  // Kept on this phone only: Gmail and the email are not touched, and nothing is sent.
+  // A dismissed PDF leaves Waiting for you, the Inbox count and the Inbox list, and can be
+  // brought back from the Inbox screen. Once Gmail no longer lists it (older than the
+  // script's 60 days, or completed), its id is forgotten.
+  const HIDDEN_KEY = 'qs.inboxHidden';
+  const getHidden = () => readJSON(HIDDEN_KEY) || [];
+  const isHidden = (id) => getHidden().some((h) => h.id === id);
+  let inboxItems = null; // the last list Gmail answered with
 
   // ---------- storage: documents (IndexedDB) ----------
   const DB = (() => {
@@ -176,7 +192,8 @@
   const ICONS = {
     file: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
-    mail: '<svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>'
+    mail: '<svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>',
+    x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>'
   };
   const icon = (name, cls = 'ic') => { const s = el('span', cls); s.innerHTML = ICONS[name]; return s; };
   let showAllRecent = false;
@@ -229,46 +246,102 @@
   $('recentMore').onclick = () => { showAllRecent = !showAllRecent; refreshHome(); };
 
   async function refreshInboxCount() {
-    const sub = $('inboxSub'), badge = $('inboxBadge'), wrap = $('waitingWrap'), list = $('waitingList');
+    const sub = $('inboxSub'), badge = $('inboxBadge'), wrap = $('waitingWrap');
     if (!getInbox()) { sub.textContent = 'Connect'; badge.hidden = true; wrap.hidden = true; return; }
     try {
       const { items } = await api('list');
-      sub.textContent = items.length ? `${items.length} waiting` : 'All caught up';
-      badge.hidden = !items.length; badge.textContent = items.length;
-      list.innerHTML = '';
-      wrap.hidden = !items.length;
-      for (const it of items.slice(0, 5)) {
-        const row = el('div', 'drow');
-        const main = el('button', 'row-main');
-        const text = el('span', 'row-text');
-        const meta = el('small');
-        meta.append(el('span', 'pill orange', 'Needs signature'), document.createTextNode(' From ' + shortFrom(it.from)));
-        text.append(el('b', null, (it.subject || it.name).replace(/^\s*QuickSign:\s*/i, '')), meta);
-        main.append(icon('mail', 'row-ic orange'), text);
-        main.onclick = () => openInboxItem(it);
-        row.append(main);
-        list.append(row);
-      }
+      gotInboxItems(items);
+      renderWaiting();
     } catch (e) { sub.textContent = 'Offline'; }
+  }
+  function gotInboxItems(items) {
+    inboxItems = items;
+    // forget dismissed PDFs Gmail no longer lists
+    const ids = new Set(items.map((it) => it.id));
+    const kept = getHidden().filter((h) => ids.has(h.id));
+    if (kept.length !== getHidden().length) writeJSON(HIDDEN_KEY, kept);
+  }
+  function renderWaiting() {
+    const sub = $('inboxSub'), badge = $('inboxBadge'), wrap = $('waitingWrap'), list = $('waitingList');
+    if (!inboxItems) return;
+    const items = inboxItems.filter((it) => !isHidden(it.id));
+    sub.textContent = items.length ? `${items.length} waiting` : 'All caught up';
+    badge.hidden = !items.length; badge.textContent = items.length;
+    list.innerHTML = '';
+    wrap.hidden = !items.length;
+    for (const it of items.slice(0, 5)) {
+      const row = el('div', 'drow');
+      const main = el('button', 'row-main');
+      const text = el('span', 'row-text');
+      const meta = el('small');
+      meta.append(el('span', 'pill orange', 'Needs signature'), document.createTextNode(' From ' + shortFrom(it.from)));
+      text.append(el('b', null, itemTitle(it)), meta);
+      main.append(icon('mail', 'row-ic orange'), text);
+      main.onclick = () => openInboxItem(it);
+      row.append(main, dismissButton(it));
+      list.append(row);
+    }
+  }
+  const itemTitle = (it) => (it.subject || it.name || '').replace(/^\s*QuickSign:\s*/i, '');
+  function dismissButton(it) {
+    const x = el('button', 'row-del');
+    x.innerHTML = ICONS.x;
+    x.setAttribute('aria-label', 'Dismiss ' + itemTitle(it));
+    x.onclick = (e) => { e.stopPropagation(); dismissItem(it); };
+    return x;
+  }
+  function dismissItem(it) {
+    const l = getHidden().filter((h) => h.id !== it.id);
+    l.push({ id: it.id, at: Date.now() });
+    writeJSON(HIDDEN_KEY, l.slice(-400));
+    inboxChanged();
+    toast('Dismissed on this phone', 6000, { label: 'Undo', fn: () => restoreItem(it.id) });
+  }
+  function restoreItem(id) {
+    writeJSON(HIDDEN_KEY, getHidden().filter((h) => h.id !== id));
+    inboxChanged();
+    toast('Back in Waiting for you');
+  }
+  function inboxChanged() {
+    renderWaiting();
+    if (!$('inbox').hidden) renderInboxList();
   }
 
   // ---------- Inbox screens ----------
+  let showDismissed = false;
   async function refreshInboxList() {
     const box = $('inboxList'); box.innerHTML = '';
     box.append(el('p', 'muted center', 'Checking your email…'));
     try {
       const { items } = await api('list');
-      box.innerHTML = '';
-      if (!items.length) { box.append(el('p', 'muted center', 'Nothing waiting to be signed.')); return; }
-      for (const it of items) {
-        const b = el('button', 'sig-card inbox-item');
-        b.append(el('div', 'name', '📄 ' + it.name), el('div', 'meta', it.subject), el('div', 'meta', `From ${shortFrom(it.from)} · ${when(it.date)}`));
-        b.onclick = () => openInboxItem(it);
-        box.append(b);
-      }
+      gotInboxItems(items);
+      renderInboxList();
+      renderWaiting();
     } catch (e) {
       box.innerHTML = '';
       box.append(el('p', 'muted center', 'Could not reach your Inbox: ' + e.message));
+    }
+  }
+  function inboxCard(it, hidden) {
+    const card = el('div', 'sig-card inbox-item inbox-row' + (hidden ? ' dismissed' : ''));
+    const pick = el('button', 'inbox-pick');
+    pick.append(el('div', 'name', '📄 ' + it.name), el('div', 'meta', it.subject), el('div', 'meta', `From ${shortFrom(it.from)} · ${when(it.date)}`));
+    pick.onclick = () => openInboxItem(it);
+    card.append(pick);
+    if (hidden) card.append(btn('Bring back', () => restoreItem(it.id), 'ghost small bring-back'));
+    else card.append(dismissButton(it));
+    return card;
+  }
+  function renderInboxList() {
+    const box = $('inboxList'); box.innerHTML = '';
+    if (!inboxItems) return;
+    const shown = inboxItems.filter((it) => !isHidden(it.id));
+    const hidden = inboxItems.filter((it) => isHidden(it.id));
+    if (!shown.length) box.append(el('p', 'muted center', hidden.length ? 'Nothing waiting to be signed. The ones you dismissed are below.' : 'Nothing waiting to be signed.'));
+    shown.forEach((it) => box.append(inboxCard(it, false)));
+    if (hidden.length) {
+      box.append(btn(showDismissed ? 'Hide dismissed' : `Show dismissed (${hidden.length})`, () => { showDismissed = !showDismissed; renderInboxList(); }, 'ghost small dismissed-toggle'));
+      if (showDismissed) hidden.forEach((it) => box.append(inboxCard(it, true)));
     }
   }
 
