@@ -70,7 +70,7 @@ Set up once with `apps-script/QuickSignInbox.gs`:
 Optional: `sendTestRequest()` emails you a sample document, and `testList()` logs what's waiting.
 
 ## Google Drive (Settings → Google Drive)
-**Sign in with Google** (once `GOOGLE_CLIENT_ID` in `drive.js` is filled in): anyone taps Sign in with Google, approves Google's screen, and Quick Sign saves straight to a folder in their Drive. Access is `drive.file`: only files Quick Sign itself saves, nothing else in their Drive. There is no server: Google sends the person back with a one-hour key, so after an hour a save asks for one tap (Google answers with no screen when it can). The key stays on their phone.
+**Sign in with Google** (on since 2026-12-08: `GOOGLE_CLIENT_ID` in `drive.js` is the Quick Sign client): anyone taps Sign in with Google, approves Google's screen, and Quick Sign saves straight to a folder in their Drive. Access is `drive.file`: only files Quick Sign itself saves, nothing else in their Drive. There is no server: Google sends the person back with a one-hour key, so after an hour a save asks for one tap (Google answers with no screen when it can). The key stays on their phone.
 
 To turn it on, once, in Google Cloud (console.cloud.google.com): make a project, enable the Google Drive API, set up the OAuth consent screen (External, scope `drive.file`, add each person's Gmail as a test user while it is in Testing), then create an OAuth client of type Web application with the JavaScript origin `https://michaelhomere-spec.github.io` and the redirect URI `https://michaelhomere-spec.github.io/Quiksign/`. Put its Client ID in `GOOGLE_CLIENT_ID` (a client ID is not a secret). Publishing beyond 100 test users needs a domain Google accepts; a github.io address may not be.
 
