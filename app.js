@@ -1386,6 +1386,9 @@
     d.undo = { pdf: d.pdf, items: d.items || [], inks: d.inks || [], ocr: d.ocr || null, label, at: Date.now() };
     d.pdf = new Blob([bytes], { type: 'application/pdf' });
     d.items = newItems; d.inks = newInks; d.updated = Date.now();
+    // The scan as it came (tools.js, Scan look) no longer matches pages changed another way:
+    // a new look must never bring back pages he reordered or text he made searchable.
+    if (!/^Scan look/.test(label)) delete d.scanOriginal;
     if (extra) Object.assign(d, extra);
     await DB.put(d);
     await resumeDoc(docId);
@@ -1447,13 +1450,34 @@
   // "Open with" Quick Sign (2026-12-04): Android's Open with list hands the
   // PDF to the Quick Sign app (android/), and Chrome passes it here. Same
   // opening path as a shared PDF. Absent on browsers without file handling.
+  //
+  // The Android app marks a file launch with a page address of its own (2026-12-08):
+  // ?scanned=<time> after Scan, ?opened=<time> after Open with (LauncherActivity). A launch
+  // to the address already open could be treated as a reload, which carries no file: his
+  // first scan came back to a reloaded home screen with nothing in it. The mark also says a
+  // scan is on its way, so a scan that does not arrive is said, not left silent.
   if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'function') {
+    const launch = new URLSearchParams(location.search);
+    const scanned = launch.has('scanned'), marked = scanned || launch.has('opened');
+    let arrived = false;
+    const unmark = () => { if (marked && new URLSearchParams(location.search).has(scanned ? 'scanned' : 'opened')) history.replaceState(null, '', location.pathname); };
+    if (marked) {
+      setTimeout(() => {
+        if (arrived) return;
+        unmark();
+        console.warn('Quick Sign: a ' + (scanned ? 'scan' : 'file') + ' launch arrived with no file');
+        if (scanned && QS.hooks.noScan) QS.hooks.noScan();
+      }, 8000);
+    }
     window.launchQueue.setConsumer(async (params) => {
       const handle = params && params.files && params.files[0];
       if (!handle) return;
+      arrived = true;
+      unmark();
       try {
         const file = await handle.getFile();
-        openPdf(new Uint8Array(await file.arrayBuffer()), file.name);
+        await openPdf(new Uint8Array(await file.arrayBuffer()), file.name);
+        if (scanned && QS.hooks.scanArrived) await QS.hooks.scanArrived();
       } catch (err) { console.error(err); toast('Could not open that PDF'); }
     });
   }

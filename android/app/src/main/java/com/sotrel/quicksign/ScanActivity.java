@@ -101,7 +101,11 @@ public class ScanActivity extends Activity {
             open.setClassName(this, getPackageName() + ".FileHandlingActivity0");
             open.setDataAndType(uri, "application/pdf");
             open.putExtra(EXTRA_TOKEN, token);
-            open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Start Quick Sign afresh (2026-12-08): his first scan came back to the page already
+            // open, which reloaded with no file. CLEAR_TASK closes that page first, so the scan
+            // arrives the way a PDF from Open with does when the app is closed. Nothing is lost:
+            // documents are saved as he works.
+            open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(open);
         } catch (Exception e) {
             fail(e);
