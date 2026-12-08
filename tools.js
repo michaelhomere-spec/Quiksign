@@ -83,6 +83,7 @@
         ['▦', 'Blur', () => { QS.placeMark('blur'); toast('Blur: that part is pixelated when you export', 4000); }]
       ]),
       toolGroup('Pages', [
+        ['✨', 'Scan look', openLook],
         ['📑', 'Organize pages', () => openOrganize(false)],
         ['＋', 'Add PDF or photos', () => openOrganize(true)],
         ['🪪', 'ID card copy', openIdCard]
@@ -391,7 +392,18 @@
         const v = d[i + ch] / Math.max(40, b[i + ch]) * 255;
         d[i + ch] = Math.min(255, Math.max(0, (v - 20) * 1.12)); // a little contrast, white paper
       }
-      if (gray) { const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; d[i] = d[i + 1] = d[i + 2] = l; lum[p] = l; }
+      const r0 = d[i], g0 = d[i + 1], b0 = d[i + 2];
+      if (gray) {
+        const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        d[i] = d[i + 1] = d[i + 2] = l; lum[p] = l;
+        // Black & white: a light, strongly colored patch is a highlighter or a colored box,
+        // which turns to paper (as CamScanner does), not a black block. Pen ink, even blue or
+        // red, is darker than this and stays ink.
+        if (kind === 'bw') {
+          const mx = Math.max(r0, g0, b0), mn = Math.min(r0, g0, b0);
+          if (l > 120 && mx - mn > 50) lum[p] = 255;
+        }
+      }
     }
     if (kind === 'bw') {
       // ink vs paper, judged against the area around each pixel (handles faint writing)
@@ -405,13 +417,135 @@
         const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1), y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
         const n = (x1 - x0) * (y1 - y0);
         const sum = ii[y1 * (W + 1) + x1] - ii[y0 * (W + 1) + x1] - ii[y1 * (W + 1) + x0] + ii[y0 * (W + 1) + x0];
-        const v = lum[y * W + x] * n < sum * 0.85 ? 0 : 255;
+        const v = lum[y * W + x] * n < sum * 0.9 ? 0 : 255; // 0.9 keeps faint lines and hatching (tried on his scan, 2026-12-08)
         const o = (y * W + x) * 4; d[o] = d[o + 1] = d[o + 2] = v;
       }
+      clearEdgeBlobs(d, W, H);
     }
     ctx.putImageData(img, 0, 0);
     return c;
   }
+
+  // After black & white: a dark mass touching the edge of the picture is what the crop left
+  // of the table, a hand or a finger, not the page. It turns to paper. Lines touching the
+  // edge (a form's frame) stay: only parts thicker on average than a line are cleared.
+  function clearEdgeBlobs(d, W, H) {
+    const N = W * H;
+    const seen = new Uint8Array(N);
+    const stack = new Int32Array(N);
+    const comp = new Int32Array(N);
+    const thick = Math.max(6, Math.round(Math.min(W, H) / 120));
+    const ink = (p) => d[p * 4] === 0;
+    const flood = (start) => {
+      let sp = 0, n = 0, x0 = W, x1 = 0, y0 = H, y1 = 0;
+      stack[sp++] = start; seen[start] = 1;
+      while (sp) {
+        const p = stack[--sp]; comp[n++] = p;
+        const x = p % W, y = (p - x) / W;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && !seen[p - 1] && ink(p - 1)) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+        if (x < W - 1 && !seen[p + 1] && ink(p + 1)) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+        if (y > 0 && !seen[p - W] && ink(p - W)) { seen[p - W] = 1; stack[sp++] = p - W; }
+        if (y < H - 1 && !seen[p + W] && ink(p + W)) { seen[p + W] = 1; stack[sp++] = p + W; }
+      }
+      if (n / Math.max(x1 - x0 + 1, y1 - y0 + 1) > thick) {
+        for (let k = 0; k < n; k++) { const o = comp[k] * 4; d[o] = d[o + 1] = d[o + 2] = 255; }
+      }
+    };
+    // Start from a band along the edges (2%), not only the outermost pixels: the shadow of a
+    // curled edge is often split from the edge by a hairline of paper.
+    const band = Math.max(2, Math.round(Math.min(W, H) * 0.02));
+    for (let y = 0; y < H; y++) {
+      const inBand = y < band || y >= H - band;
+      for (let x = 0; x < W; x++) {
+        if (!inBand && x >= band && x < W - band) { x = W - band - 1; continue; }
+        const q = y * W + x;
+        if (!seen[q] && ink(q)) flood(q);
+      }
+    }
+  }
+
+  // ---------- a scan's look (2026-12-08) ----------
+  // His ask, with CamScanner beside our scan: "auto crops and Auto filters to make a nice
+  // clean black and white picture". A scan from the app's scanner arrives through
+  // QS.hooks.scanArrived (app.js, ?scanned= on the launch) and gets the last look he picked,
+  // black & white to start. The scan as it came is kept with the document (scanOriginal), so
+  // another look always starts from it; Undo goes back one step. Tools → Scan look works on
+  // any document (from its own pages when there is no original).
+  const LOOK_KEY = 'qs.scanLook';
+  const LOOKS = [['bw', 'Black & white'], ['clean', 'Clean color'], ['gray', 'Gray'], ['original', 'As scanned']];
+  const getLook = () => { try { return localStorage.getItem(LOOK_KEY) || 'bw'; } catch (e) { return 'bw'; } };
+  const lookName = (k) => (LOOKS.find((l) => l[0] === k) || LOOKS[0])[1];
+  async function renderBytes(bytes, maxSide = 2200) {
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const out = [];
+    try {
+      for (let n = 1; n <= doc.numPages; n++) {
+        const page = await doc.getPage(n);
+        const v1 = page.getViewport({ scale: 1 });
+        const v = page.getViewport({ scale: Math.min(4, maxSide / Math.max(v1.width, v1.height)) });
+        const c = el('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvasContext: ctx, viewport: v }).promise;
+        out.push({ canvas: c, w: v1.width, h: v1.height });
+      }
+    } finally { try { doc.destroy(); } catch (e) { /* ignore */ } }
+    return out;
+  }
+  async function lookPdf(bytes, look) {
+    busy('Cleaning up the scan…');
+    const pages = await renderBytes(bytes);
+    const doc = await PDFLib.PDFDocument.create();
+    for (const [i, pg] of pages.entries()) {
+      busy(pages.length > 1 ? `Cleaning up page ${i + 1} of ${pages.length}…` : 'Cleaning up the scan…');
+      await new Promise((r) => setTimeout(r, 0));
+      const c = applyFilter(pg.canvas, look);
+      const img = await doc.embedJpg(await QS.canvasBytes(c, 'image/jpeg', look === 'bw' ? 0.8 : 0.85));
+      doc.addPage([pg.w, pg.h]).drawImage(img, { x: 0, y: 0, width: pg.w, height: pg.h });
+    }
+    return doc.save();
+  }
+  async function scanOriginal() {
+    const rec = await QS.getRecord().catch(() => null);
+    return rec && rec.scanOriginal ? new Uint8Array(await rec.scanOriginal.arrayBuffer()) : null;
+  }
+  async function setLook(look) {
+    const st = QS.state();
+    if (!st.docId) { toast('This document is not saved on this phone'); return false; }
+    try {
+      const original = await scanOriginal();
+      const src = original || st.pdfBytes.slice();
+      const bytes = look === 'original' ? src : await lookPdf(src, look);
+      busy('Saving…');
+      await QS.replaceDocument(bytes, QS.serialItems(), st.inks, 'Scan look: ' + lookName(look));
+      try { localStorage.setItem(LOOK_KEY, look); } catch (e) { /* ignore */ }
+      return true;
+    } catch (e) { console.error(e); toast('Could not change the look: ' + e.message, 5000); return false; }
+    finally { busy(''); }
+  }
+  async function openLook() {
+    const has = !!(await scanOriginal());
+    let pick = getLook();
+    sheet('Scan look', [
+      note(has ? 'How the scan looks. Each choice starts from the scan as it came, so you can switch any time.'
+        : 'Makes the pages look like a clean scan: white paper, dark writing.'),
+      chips(has ? LOOKS : LOOKS.filter((l) => l[0] !== 'original'), pick, (v) => { pick = v; }, 'wrap'),
+      btn('Apply', async () => { closeSheet(); if (await setLook(pick)) toast(`Look: ${lookName(pick)}`, 2500); }, 'primary big'),
+      btn('Cancel', closeSheet, 'ghost wide')
+    ]);
+  }
+  QS.hooks.scanArrived = async () => {
+    const st = QS.state();
+    if (!st.docId || !st.pdfBytes) return;
+    try { await QS.patchRecord({ scanOriginal: new Blob([st.pdfBytes.slice()], { type: 'application/pdf' }) }); } catch (e) { /* the look still works on the pages */ }
+    const look = getLook();
+    if (look !== 'original' && !(await setLook(look))) return;
+    toast(look === 'original' ? 'Your scan is open' : `Scan cleaned up: ${lookName(look)}`, 7000, { label: 'Change look', fn: openLook });
+  };
+  QS.hooks.noScan = () => {
+    toast('Your scan did not come through. Please scan again.', 10000, { label: 'Scan again', fn: () => $('scanBtn').click() });
+  };
 
   let photos = [];          // [{ canvas, thumb }]
   let photoFilter = 'clean';

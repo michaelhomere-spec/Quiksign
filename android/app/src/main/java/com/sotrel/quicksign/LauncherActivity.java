@@ -52,13 +52,19 @@ public class LauncherActivity
         return super.isTrustedContentUri(uri);
     }
 
+    // A file launch (Open with, or a scan) gets a page address of its own (2026-12-08):
+    // ?scanned=<time> for a scan, ?opened=<time> otherwise. The file-handling address is the
+    // app's start page, so a launch while Quick Sign is open went to the page already showing
+    // and could be treated as a reload, which carries no file. The page reads the mark too:
+    // a scan that does not arrive is said instead of nothing happening (app.js).
     @Override
     protected Uri getLaunchingUrl() {
-        // Get the original launch Url.
         Uri uri = super.getLaunchingUrl();
-
-        
-
-        return uri;
+        Uri data = getIntent() != null ? getIntent().getData() : null;
+        if (uri == null || data == null || !"content".equalsIgnoreCase(data.getScheme())) return uri;
+        boolean scan = ScanActivity.isOwnScan(this, data, getIntent());
+        return uri.buildUpon()
+                .appendQueryParameter(scan ? "scanned" : "opened", String.valueOf(System.currentTimeMillis()))
+                .build();
     }
 }

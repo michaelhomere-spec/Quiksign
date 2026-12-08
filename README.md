@@ -18,6 +18,7 @@ It's an installable web app (PWA). No server, no account: everything runs on the
 
 ### Tools (2026-12-08)
 - **Scan a document**: in the Android app, Google's document scanner (ML Kit) finds the edges, straightens the page and removes shadows, stains and fingers; many pages make one PDF. Long-press the app icon for "Scan a document". In a browser, Scan takes photos instead.
+- **Scan look**: a scan arrives cleaned up like CamScanner's: black & white with white paper, dark edges and fingers at the border removed, highlighter shown as a box with its writing. "Change look" (or Tools → Scan look) switches to Clean color, Gray or As scanned; each starts from the scan as it came. The last look picked is used for the next scan.
 - **Photos to PDF**: pick or take photos; *Clean* evens out shadows and makes the paper white, or choose Gray or Black & white
 - **Tools menu** (🧰 in the editor):
   - Mark up: highlight, box, circle, arrow, stamps (Approved, Paid, Received...), **Redact** and **Blur**. A page with Redact or Blur becomes a picture when exported, so the covered words are gone for good
