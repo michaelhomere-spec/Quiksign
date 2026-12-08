@@ -618,14 +618,20 @@
     const q = new URLSearchParams(location.search);
     if (!q.has('shared')) return;
     // ?scanned=share: the app's scanner sent it (sw.js read its tag), so it gets the scan look.
-    const scanned = q.has('scanned');
+    const scanned = q.has('scanned'), got = q.get('got') || '';
     history.replaceState(null, '', location.pathname);
+    // Which step lost the file, in plain words (sw.js sets got=), so a screenshot says it.
+    const why = {
+      nofile: 'Quick Sign was opened, but no file came with it',
+      empty: 'the file came, but it was empty',
+      unreadable: 'what came could not be read'
+    }[got] || 'the file arrived but could not be found afterwards';
     try {
       const cache = await caches.open(SHARE_CACHE);
       const key = new URL('shared.pdf', location.href).href;
       const res = await cache.match(key);
       if (!res) {
-        if (scanned && QS.hooks.noScan) QS.hooks.noScan(); else toast('Shared file not found');
+        if (scanned && QS.hooks.noScan) QS.hooks.noScan(why); else toast('The shared PDF did not come through: ' + why + '.', 12000);
         return;
       }
       const name = decodeURIComponent(res.headers.get('x-file-name') || 'document.pdf');

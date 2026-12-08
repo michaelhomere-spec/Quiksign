@@ -1,7 +1,7 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v19';
+const VERSION = 'v20';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
@@ -30,13 +30,17 @@ self.addEventListener('fetch', (e) => {
   // A PDF shared from another app arrives here as a POST.
   if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     e.respondWith((async () => {
-      let scan = false;
+      let scan = false, got = '';
       try {
         const form = await e.request.formData();
         // The app's scanner shares its PDF with the text "quicksign-scan" (ScanActivity).
         scan = form.get('text') === 'quicksign-scan';
         const file = form.get('file');
-        if (file) {
+        // What came is said on the page when no PDF can be opened (2026-12-08): his scans
+        // kept reading "did not come through" and nothing said which step lost the file.
+        if (!file || typeof file === 'string') got = 'nofile';
+        else if (!file.size) got = 'empty';
+        else {
           const cache = await caches.open(SHARE_CACHE);
           await cache.put(new URL('shared.pdf', self.registration.scope).href, new Response(file, {
             headers: {
@@ -45,8 +49,12 @@ self.addEventListener('fetch', (e) => {
             }
           }));
         }
-      } catch (err) { /* fall through to app */ }
-      return Response.redirect(new URL(scan ? './?shared=1&scanned=share' : './?shared=1', self.registration.scope).href, 303);
+      } catch (err) { got = 'unreadable'; }
+      const to = new URL('./', self.registration.scope);
+      to.searchParams.set('shared', '1');
+      if (scan) to.searchParams.set('scanned', 'share');
+      if (got) to.searchParams.set('got', got);
+      return Response.redirect(to.href, 303);
     })());
     return;
   }
