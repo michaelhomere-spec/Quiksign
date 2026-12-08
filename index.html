@@ -28,6 +28,10 @@
         <span class="hero-text"><b>Open a PDF</b><small>From your phone, Drive or email</small></span>
       </button>
       <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden>
+      <button id="scanBtn" class="hero hero-alt">
+        <span class="hero-ic"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M7 12h10"/></svg></span>
+        <span class="hero-text"><b>Scan a document</b><small id="scanSub">With the camera, one or many pages</small></span>
+      </button>
 
       <div class="tiles">
         <button id="inboxBtn" class="tile">
@@ -38,6 +42,14 @@
         <button id="sigListBtn" class="tile">
           <span class="tile-ic"><svg viewBox="0 0 24 24"><path d="M3 17c3 0 4-8 6-8s0 7 2 7 2-4 4-4 2 3 6 3"/><path d="M3 21h18"/></svg></span>
           <b>Signatures</b><small id="sigSub">Add one</small>
+        </button>
+        <button id="photosBtn" class="tile">
+          <span class="tile-ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-5-8 8"/></svg></span>
+          <b>Photos to PDF</b><small>Pick from your gallery</small>
+        </button>
+        <button id="qrBtn" class="tile">
+          <span class="tile-ic"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2"/></svg></span>
+          <b>QR code</b><small>Read one with the camera</small>
         </button>
       </div>
 
@@ -164,6 +176,7 @@
       <button id="addText">T<span>Text</span></button>
       <button id="addDate">📅<span>Date</span></button>
       <button id="addDraw">🖊️<span>Draw</span></button>
+      <button id="moreTools">🧰<span>Tools</span></button>
       <button id="expPdf" class="primary">⬇<span>PDF</span></button>
       <button id="expJpg" class="primary">🖼<span>JPEG</span></button>
     </nav>
@@ -185,19 +198,80 @@
   <div id="sheet" class="sheet" hidden>
     <div class="sheet-card">
       <p id="sheetMsg"></p>
+      <p id="sheetSize" class="muted small sheet-size"></p>
       <div class="col">
         <button id="sheetShare" class="primary big">Share</button>
         <button id="sheetSave" class="big">Save to phone</button>
+        <div id="sheetPdfOpts" class="two" hidden>
+          <button id="sheetSmaller">Make smaller</button>
+          <button id="sheetLock">Add password</button>
+        </div>
         <button id="sheetClose" class="ghost">Done</button>
       </div>
     </div>
   </div>
 
-  <div id="busy" class="busy" hidden><div class="spinner"></div><p id="busyMsg">Working…</p></div>
+  <!-- Options for a placed mark (color, arrow direction, stamp words) -->
+  <div id="optSheet" class="sheet" hidden>
+    <div class="sheet-card">
+      <p id="optTitle"></p>
+      <div id="optBody"></div>
+      <div class="col"><button id="optClose" class="primary">Done</button></div>
+    </div>
+  </div>
+
+  <!-- Tools, watermark, page numbers, read text... (filled in by tools.js) -->
+  <div id="toolSheet" class="sheet" hidden>
+    <div class="sheet-card">
+      <p id="toolTitle"></p>
+      <div id="toolBody"></div>
+    </div>
+  </div>
+
+  <!-- Pages: reorder, rotate, delete, add, extract, split -->
+  <section id="organize" class="screen" hidden>
+    <header class="bar">
+      <button id="orgBack" class="ghost">‹ Back</button>
+      <h1>Pages</h1>
+      <button id="orgApply" class="ghost right apply">Save</button>
+    </header>
+    <div class="org-actions">
+      <button id="orgAdd">＋ Add PDF or photos</button>
+      <button id="orgRotateAll">↻ Rotate all</button>
+      <button id="orgSplit">◫ Split in half</button>
+      <button id="orgExtract">⇪ Save selected as new</button>
+    </div>
+    <p id="orgHint" class="muted small org-hint">Tap a page to select it. Use the arrows to move it.</p>
+    <div id="orgGrid" class="org-grid"></div>
+    <input id="orgAddInput" type="file" accept="application/pdf,.pdf,image/*" multiple hidden>
+  </section>
+
+  <!-- QR code reader -->
+  <div id="qr" class="qr" hidden>
+    <video id="qrVideo" playsinline muted></video>
+    <div class="qr-frame"></div>
+    <button id="qrClose" class="qr-close" aria-label="Close">✕</button>
+    <p id="qrHint" class="qr-hint">Point the camera at a QR code</p>
+    <div id="qrResult" class="qr-result" hidden>
+      <p class="muted small">QR code says:</p>
+      <p id="qrText" class="qr-text"></p>
+      <div class="col">
+        <button id="qrOpen" class="primary big">Open link</button>
+        <div class="two"><button id="qrCopy">Copy</button><button id="qrShare">Share</button></div>
+        <button id="qrAgain" class="ghost">Scan another</button>
+      </div>
+    </div>
+  </div>
+
+  <input id="photoInput" type="file" accept="image/*" multiple hidden>
+  <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+
+  <div id="busy" class="busy" hidden><div class="spinner"></div><p id="busyMsg">Working…</p><button id="busyStop" hidden>Stop</button></div>
   <div id="toast" class="toast" hidden></div>
 
   <script src="vendor/pdf.min.js"></script>
   <script src="vendor/pdf-lib.min.js"></script>
   <script src="app.js"></script>
+  <script src="tools.js"></script>
 </body>
 </html>

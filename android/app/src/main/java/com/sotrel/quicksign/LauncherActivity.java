@@ -20,6 +20,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 
+import androidx.annotation.Nullable;
+
 
 
 public class LauncherActivity
@@ -40,6 +42,14 @@ public class LauncherActivity
         } else {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         }
+    }
+
+    // A PDF from Scan (ScanActivity) is in this app's own storage, which Google's launcher
+    // refuses by default. Trust it only when it carries the scan's one-time token.
+    @Override
+    protected boolean isTrustedContentUri(@Nullable Uri uri) {
+        if (ScanActivity.isOwnScan(this, uri, getIntent())) return true;
+        return super.isTrustedContentUri(uri);
     }
 
     @Override

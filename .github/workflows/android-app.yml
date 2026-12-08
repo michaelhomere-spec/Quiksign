@@ -54,6 +54,8 @@ jobs:
             echo "A file type above has no slash; Android would refuse to install the app." >&2
             exit 1
           fi
+          # Scan (2026-12-08): the scanner screen must be in the app, or the Scan button does nothing
+          grep -q 'com.sotrel.quicksign.ScanActivity' manifest.txt || { echo "ScanActivity is missing from the app manifest" >&2; exit 1; }
       - name: Sign it with a key made for this build
         run: |
           set -euo pipefail
