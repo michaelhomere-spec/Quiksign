@@ -70,6 +70,11 @@ Set up once with `apps-script/QuickSignInbox.gs`:
 Optional: `sendTestRequest()` emails you a sample document, and `testList()` logs what's waiting.
 
 ## Google Drive (Settings → Google Drive)
+**Sign in with Google** (once `GOOGLE_CLIENT_ID` in `drive.js` is filled in): anyone taps Sign in with Google, approves Google's screen, and Quick Sign saves straight to a folder in their Drive. Access is `drive.file`: only files Quick Sign itself saves, nothing else in their Drive. There is no server: Google sends the person back with a one-hour key, so after an hour a save asks for one tap (Google answers with no screen when it can). The key stays on their phone.
+
+To turn it on, once, in Google Cloud (console.cloud.google.com): make a project, enable the Google Drive API, set up the OAuth consent screen (External, scope `drive.file`, add each person's Gmail as a test user while it is in Testing), then create an OAuth client of type Web application with the JavaScript origin `https://michaelhomere-spec.github.io` and the redirect URI `https://michaelhomere-spec.github.io/Quiksign/`. Put its Client ID in `GOOGLE_CLIENT_ID` (a client ID is not a secret). Publishing beyond 100 test users needs a domain Google accepts; a github.io address may not be.
+
+**Through the Gmail script** (for someone who already set up the Inbox):
 Signed PDFs can be saved to one folder in your Google Drive ("Quick Sign" unless you type another). It goes through the same Apps Script as the Inbox, so there is no second sign-in. With **Save automatically** on, every PDF you export or complete is saved there; saving the same document again replaces its earlier copy (the old one goes to the Drive trash, after the new one is saved). **Save to Google Drive** on the export screen saves one by hand. PDFs only, 30 MB at most. The script only writes into that folder and only replaces copies it saved there.
 
 A script set up before December 2026 needs one update (Settings shows these steps and copies the new script for you): paste `apps-script/QuickSignInbox.gs` over the old code and save, then **Deploy → Manage deployments → the pencil (Edit) → Version: New version → Deploy**, and allow the Google Drive permission. The Web app URL stays the same, so the Inbox stays connected.

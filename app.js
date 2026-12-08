@@ -1427,6 +1427,7 @@
     // for drive.js (Settings, Google Drive): the Gmail script connection and saved documents
     api, apiPost, getInbox, toB64, readJSON, writeJSON, openConnect, shortFrom,
     getDoc: (id) => (id ? DB.get(id) : Promise.resolve(null)),
+    allDocs: () => DB.all(),
     async patchDoc(id, patch) { const d = id && await DB.get(id); if (d) { Object.assign(d, patch); await DB.put(d); } }
   });
 
