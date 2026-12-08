@@ -6,6 +6,13 @@
  *   - Lets the Quick Sign app list and download those PDFs (only with your private key).
  *   - When you tap Complete in Quick Sign, replies on the same email thread with the
  *     signed PDF attached, and labels the thread "QuickSign-Done".
+ *   - Saves PDFs from Quick Sign to one folder in your Google Drive ("Quick Sign" unless
+ *     you pick another in the app's Settings). It writes only into that folder, and only
+ *     ever replaces a copy it saved there itself. (Added 2026-12-08.)
+ *
+ * Updating an existing script (keeps the same Web app URL, so the app stays connected):
+ *   paste this file over the old code and Save, then Deploy -> Manage deployments ->
+ *   the pencil (Edit) -> Version: New version -> Deploy, and allow the Drive permission.
  *
  * Deploy as a Web app:  Execute as: Me   |   Who has access: Anyone
  * The private key (TOKEN) keeps everyone else out.
@@ -17,6 +24,8 @@ const DONE_LABEL = 'QuickSign-Done';
 const SEARCH_DAYS = 60;
 const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
+const DRIVE_FOLDER = 'Quick Sign';
+const MAX_SAVE_BYTES = 35 * 1024 * 1024;
 
 /* ===================== functions you run by hand ===================== */
 
@@ -73,6 +82,7 @@ function doGet(e) {
     if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail() });
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
+    if (p.action === 'drive') return json_(Object.assign({ ok: true }, drive_(p.folder)));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -85,6 +95,7 @@ function doPost(e) {
   if (!authorized_(body.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
     if (body.action === 'complete') return json_(Object.assign({ ok: true }, complete_(body)));
+    if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -180,4 +191,61 @@ function complete_(body) {
   f.msg.getThread().addLabel(doneLabel_());
   markDone_(body.id);
   return { to: f.msg.getReplyTo() || f.msg.getFrom() };
+}
+
+/* ===================== Google Drive ===================== */
+
+function folderName_(name) {
+  const n = String(name || '').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return n || DRIVE_FOLDER;
+}
+
+/** The folder in My Drive with that name: the one this script made or found before (even
+ *  if it was moved), else the first one with that name, else a new one. */
+function folder_(name) {
+  const n = folderName_(name);
+  const props = PropertiesService.getScriptProperties();
+  const key = 'FOLDER:' + n;
+  const known = props.getProperty(key);
+  if (known) {
+    try {
+      const f = DriveApp.getFolderById(known);
+      if (!f.isTrashed()) return f;
+    } catch (e) { /* deleted: find or make it again */ }
+  }
+  const found = DriveApp.getRootFolder().getFoldersByName(n);
+  const f = found.hasNext() ? found.next() : DriveApp.getRootFolder().createFolder(n);
+  props.setProperty(key, f.getId());
+  return f;
+}
+
+function drive_(name) {
+  const f = folder_(name);
+  return { folder: f.getName(), folderUrl: f.getUrl(), email: Session.getEffectiveUser().getEmail() };
+}
+
+function inFolder_(file, folder) {
+  const parents = file.getParents();
+  while (parents.hasNext()) if (parents.next().getId() === folder.getId()) return true;
+  return false;
+}
+
+/** Saves one PDF into the folder. With replaceId, the copy saved before is moved to the
+ *  Drive trash, but only after the new one is saved, and only if it is in this folder. */
+function save_(body) {
+  const f = folder_(body.folder);
+  const bytes = Utilities.base64Decode(String(body.pdf || ''));
+  if (bytes.length < 5 || bytes[0] !== 37 || bytes[1] !== 80 || bytes[2] !== 68 || bytes[3] !== 70) throw new Error('That is not a PDF');
+  if (bytes.length > MAX_SAVE_BYTES) throw new Error('This PDF is too large to save to Drive (35 MB at most)');
+  let name = String(body.name || 'document.pdf').replace(/[\\/]/g, '-').trim().slice(0, 200) || 'document.pdf';
+  if (!/\.pdf$/i.test(name)) name += '.pdf';
+  const file = f.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+  let replaced = false;
+  if (body.replaceId && body.replaceId !== file.getId()) {
+    try {
+      const old = DriveApp.getFileById(String(body.replaceId));
+      if (!old.isTrashed() && inFolder_(old, f)) { old.setTrashed(true); replaced = true; }
+    } catch (e) { /* already gone: nothing to replace */ }
+  }
+  return { id: file.getId(), url: file.getUrl(), name: file.getName(), folder: f.getName(), folderUrl: f.getUrl(), replaced: replaced };
 }

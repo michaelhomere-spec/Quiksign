@@ -248,3 +248,23 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .inbox-row.dismissed { opacity: .75; }
 .bring-back { flex: none; margin-right: 8px; white-space: nowrap; }
 .dismissed-toggle { align-self: center; }
+
+/* Settings and Google Drive (2026-12-08) */
+.head-acts { display: flex; gap: 10px; }
+.set-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.set-title { margin: 0; font-size: 17px; font-weight: 700; }
+.set-text { margin: 0; font-size: 14.5px; color: #334155; line-height: 1.45; overflow-wrap: anywhere; }
+.set-text.muted { color: #64748b; font-size: 13.5px; }
+.set-text.err { color: #b91c1c; }
+.set-link { font-size: 15px; color: #1d4ed8; text-decoration: none; font-weight: 600; padding: 4px 0; }
+.set-switch { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; }
+.set-switch span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.set-switch b { font-size: 15px; }
+.set-switch small { color: #64748b; font-size: 13px; line-height: 1.4; }
+.set-switch input { appearance: none; -webkit-appearance: none; flex: none; width: 48px; height: 28px; border-radius: 999px; background: #cbd5e1; position: relative; margin: 0; cursor: pointer; transition: background .15s; }
+.set-switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+.set-switch input:checked { background: #16a34a; }
+.set-switch input:checked::after { left: 23px; }
+.set-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: #334155; line-height: 1.45; }
+.set-warn { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+#sheetDriveNote a { color: #1d4ed8; font-weight: 600; }
