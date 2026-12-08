@@ -10,7 +10,9 @@
   const QS = window.QS;
   const { $, el, btn, toast, busy } = QS;
   const APP_PACKAGE = 'com.sotrel.quicksign';
-  const SCAN_INTENT = `intent://scan#Intent;scheme=quicksign;package=${APP_PACKAGE};end`;
+  // When the app is not installed, Chrome opens this page instead of the Play Store.
+  const SCAN_FALLBACK = new URL('./?scan=photos', location.href).href;
+  const SCAN_INTENT = `intent://scan#Intent;scheme=quicksign;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(SCAN_FALLBACK)};end`;
 
   // ---------- helpers ----------
   const scripts = new Map();
@@ -479,31 +481,44 @@
   }
   $('photosBtn').onclick = () => openPhotos({ pick: 'gallery' });
 
-  // Scan: in the Quick Sign Android app, Google's document scanner (edges, straightening,
-  // shadows, stains and fingers) opens, and the finished PDF comes back like "Open with".
-  // In a browser, the camera takes photos and Clean evens out the light.
-  (() => {
-    if ((document.referrer || '').startsWith('android-app://' + APP_PACKAGE)) {
-      try { sessionStorage.setItem('qs.app', '1'); } catch (e) { /* ignore */ }
-    }
-  })();
+  // Scan (2026-12-08, fixed the same day after his "I didn't see that"): on ANY Android phone
+  // the button asks Android for Google's document scanner in the Quick Sign app (edges,
+  // cropping, straightening, shadows, stains and fingers), and the finished PDF comes back
+  // like "Open with". It used to ask only when the page could tell it was inside the app
+  // (document.referrer from Chrome), and anything else (the old Chrome-installed icon, a
+  // referrer Chrome did not send) got plain camera photos with no edge finding. Now the
+  // check does not matter: if the app is installed Android opens the scanner from anywhere;
+  // if it is not, Chrome opens ?scan=photos (SCAN_FALLBACK) and the page offers photos and
+  // says why. Not Android (a computer, an iPhone): camera photos, and Clean evens the light.
+  const onAndroid = () => /Android/i.test(navigator.userAgent || '');
   QS.hooks.navigate = (url) => { location.href = url; };
-  const inApp = () => { try { return sessionStorage.getItem('qs.app') === '1'; } catch (e) { return false; } };
-  if (inApp()) $('scanSub').textContent = 'Finds the edges, removes shadows and fingers';
+  if (onAndroid()) $('scanSub').textContent = 'Finds the edges, flattens the page, removes shadows';
   $('scanBtn').onclick = () => {
-    if (!inApp()) {
+    if (!onAndroid()) {
       openPhotos({ pick: 'camera', note: 'Tip: the Quick Sign Android app scans with automatic edges and removes shadows and fingers.' });
       return;
     }
+    // The scanner covers the page (hidden), or our own see-through screen takes the focus
+    // first while Google's scanner loads (blur). Either means it opened.
     let left = false;
+    const onLeave = () => { left = true; };
     const onHide = () => { if (document.hidden) left = true; };
     document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('blur', onLeave);
+    window.addEventListener('pagehide', onLeave);
     QS.hooks.navigate(SCAN_INTENT);
     setTimeout(() => {
       document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('blur', onLeave);
+      window.removeEventListener('pagehide', onLeave);
       if (!left) openPhotos({ note: 'The scanner did not open. Install the latest Quick Sign app to use it. You can take photos instead.' });
-    }, 2500);
+    }, 4000);
   };
+  // Chrome came back here because the Quick Sign app is not installed.
+  if (new URLSearchParams(location.search).get('scan') === 'photos') {
+    history.replaceState(null, '', location.pathname);
+    openPhotos({ note: "The scanner that finds the edges and removes shadows is in the Quick Sign Android app, which is not installed here. You can take photos instead: Clean evens out the light." });
+  }
 
   // ---------- ID card copy ----------
   function openIdCard() {
