@@ -1,6 +1,7 @@
 package com.sotrel.quicksign;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
@@ -28,8 +29,9 @@ import java.util.UUID;
 /**
  * Scan a document (2026-12-08). Opens Google's ML Kit document scanner, which finds the
  * edges, straightens the page and can remove shadows, stains and fingers, all on the phone.
- * The PDF it makes is handed to Quick Sign the same way as "Open with": through the
- * file-handling alias, so the page receives it in launchQueue.
+ * The PDF it makes is handed to Quick Sign the same way as Share → Quick Sign: a SEND to the
+ * launcher, which Chrome posts to the page's share target (sw.js). (It went through "Open
+ * with" first, which delivered nothing on his phone.)
  *
  * Google's launcher refuses a file from the app's own storage unless it is trusted
  * (LauncherActivity.isTrustedContentUri), so the scan carries a one-time token that only
@@ -41,6 +43,8 @@ import java.util.UUID;
 public class ScanActivity extends Activity {
     private static final int REQUEST_SCAN = 7301;
     static final String EXTRA_TOKEN = "com.sotrel.quicksign.SCAN_TOKEN";
+    /** Sent as the share's text; the page's service worker reads it to know the PDF is a scan. */
+    static final String SCAN_MARK = "quicksign-scan";
     private static final String PREFS = "quicksign_scan";
     private static final long TOKEN_LIFETIME_MS = 2 * 60 * 1000;
     private static final long KEEP_SCANS_MS = 24L * 60 * 60 * 1000;
@@ -97,15 +101,19 @@ public class ScanActivity extends Activity {
                     .putString("uri", uri.toString())
                     .putLong("at", System.currentTimeMillis())
                     .apply();
-            Intent open = new Intent(Intent.ACTION_VIEW);
-            open.setClassName(this, getPackageName() + ".FileHandlingActivity0");
-            open.setDataAndType(uri, "application/pdf");
+            // Handed over the way Share → Quick Sign does (2026-12-08, second fix). Open with
+            // (file handling, launchQueue) delivered no file on his phone, even with the app
+            // started afresh: Chrome reloaded the page and nothing came. Sharing posts the PDF to
+            // the page's share target as the page loads (sw.js), whether or not Quick Sign was
+            // already open. The text "quicksign-scan" tells the page it is a scan.
+            Intent open = new Intent(Intent.ACTION_SEND);
+            open.setClassName(this, getPackageName() + ".LauncherActivity");
+            open.setType("application/pdf");
+            open.putExtra(Intent.EXTRA_STREAM, uri);
+            open.putExtra(Intent.EXTRA_TEXT, SCAN_MARK);
             open.putExtra(EXTRA_TOKEN, token);
-            // Start Quick Sign afresh (2026-12-08): his first scan came back to the page already
-            // open, which reloaded with no file. CLEAR_TASK closes that page first, so the scan
-            // arrives the way a PDF from Open with does when the app is closed. Nothing is lost:
-            // documents are saved as he works.
-            open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            open.setClipData(ClipData.newRawUri(name, uri));
+            open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(open);
         } catch (Exception e) {
             fail(e);
