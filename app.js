@@ -658,7 +658,9 @@
       const cache = await caches.open(SHARE_CACHE);
       const key = new URL('shared.pdf', location.href).href;
       const res = await cache.match(key);
-      QS.report(scanned ? 'scan-share-arrived' : 'share-arrived', { found: !!res, got });
+      let held = [];
+      if (!res) { try { held = (await cache.keys()).map((r) => new URL(r.url).pathname); } catch (e) { held = ['?']; } }
+      QS.report(scanned ? 'scan-share-arrived' : 'share-arrived', { found: !!res, got, key: new URL(key).pathname, held, at: location.pathname });
       if (!res) {
         if (scanned && QS.hooks.noScan) QS.hooks.noScan(why); else toast('The shared PDF did not come through: ' + why + '.', 12000);
         return;
