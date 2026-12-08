@@ -460,9 +460,16 @@
   };
 
   $('openBtn').onclick = () => $('fileInput').click();
+  // pickingScan: the picker was opened by "Open your scan" (a scan saved to Downloads), so a
+  // file named like a scan gets the scan look too.
+  let pickingScan = false;
   $('fileInput').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = '';
-    if (f) openPdf(new Uint8Array(await f.arrayBuffer()), f.name);
+    const scan = pickingScan && f && /^Scan \d{4}-\d{2}-\d{2}/.test(f.name);
+    pickingScan = false;
+    if (!f) return;
+    await openPdf(new Uint8Array(await f.arrayBuffer()), f.name);
+    if (scan) { QS.report('scan-opened-from-downloads', { bytes: f.size }); if (QS.hooks.scanArrived) await QS.hooks.scanArrived(); }
   };
   $('sigListBtn').onclick = () => { refreshSigLists(); show('sigList'); };
   $('listBack').onclick = () => show('home');
@@ -646,7 +653,7 @@
     const q = new URLSearchParams(location.search);
     if (!q.has('shared')) return;
     // ?scanned=share: the app's scanner sent it (sw.js read its tag), so it gets the scan look.
-    const scanned = q.has('scanned'), got = q.get('got') || '';
+    const scanned = q.has('scanned'), got = q.get('got') || '', inDownloads = q.get('dl') === '1';
     history.replaceState(null, '', location.pathname);
     // Which step lost the file, in plain words (sw.js sets got=), so a screenshot says it.
     const why = {
@@ -662,7 +669,14 @@
       if (!res) { try { held = (await cache.keys()).map((r) => new URL(r.url).pathname); } catch (e) { held = ['?']; } }
       QS.report(scanned ? 'scan-share-arrived' : 'share-arrived', { found: !!res, got, key: new URL(key).pathname, held, at: location.pathname });
       if (!res) {
-        if (scanned && QS.hooks.noScan) QS.hooks.noScan(why); else toast('The shared PDF did not come through: ' + why + '.', 12000);
+        // The app also saved the scan to Downloads > Quick Sign: open the file picker on it
+        // rather than lose the scan (2026-12-08).
+        if (scanned && inDownloads) {
+          QS.report('scan-offered-downloads', {});
+          toast('Your scan is saved in Downloads › Quick Sign. Tap Open your scan and pick it (it is at the top).', 30000,
+            { label: 'Open your scan', fn: () => { pickingScan = true; $('fileInput').click(); } });
+        } else if (scanned && QS.hooks.noScan) QS.hooks.noScan(why);
+        else toast('The shared PDF did not come through: ' + why + '.', 12000);
         return;
       }
       const name = decodeURIComponent(res.headers.get('x-file-name') || 'document.pdf');

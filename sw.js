@@ -1,7 +1,7 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v23';
+const VERSION = 'v24';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
@@ -47,22 +47,27 @@ self.addEventListener('fetch', (e) => {
   // A PDF shared from another app arrives here as a POST.
   if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     e.respondWith((async () => {
-      let scan = false, got = '', seen = {};
+      let scan = false, got = '', seen = {}, dl = false;
       try {
         const form = await e.request.formData();
-        const f0 = form.get('file');
+        // The app's scanner shares with the text "quicksign-scan" (ScanActivity), then what it
+        // knows: "dl=1" when a copy was saved to Downloads, "t=1,1" which files the app trusted.
+        const text = String(form.get('text') || '');
+        scan = text.startsWith('quicksign-scan');
+        dl = scan && /\bdl=1\b/.test(text);
+        // A scan may come as two files (the app's own and the Downloads copy): the first that
+        // has bytes is the one opened.
+        const files = form.getAll('file').filter((f) => f && typeof f !== 'string');
+        const file = files.find((f) => f.size > 0) || files[0];
         seen = {
           fields: Array.from(form.keys()),
-          text: form.get('text') === 'quicksign-scan' ? 'scan' : (form.get('text') ? 'other' : 'none'),
-          file: f0 && typeof f0 !== 'string' ? { type: f0.type, size: f0.size, named: !!f0.name } : (f0 ? 'string' : null),
+          text: scan ? text.slice(0, 80) : (text ? 'other' : 'none'),
+          files: files.map((f) => ({ type: f.type, size: f.size })),
           contentType: (e.request.headers.get('content-type') || '').split(';')[0]
         };
-        // The app's scanner shares its PDF with the text "quicksign-scan" (ScanActivity).
-        scan = form.get('text') === 'quicksign-scan';
-        const file = form.get('file');
         // What came is said on the page when no PDF can be opened (2026-12-08): his scans
         // kept reading "did not come through" and nothing said which step lost the file.
-        if (!file || typeof file === 'string') got = 'nofile';
+        if (!file) got = 'nofile';
         else if (!file.size) got = 'empty';
         else {
           const cache = await caches.open(SHARE_CACHE);
@@ -79,6 +84,7 @@ self.addEventListener('fetch', (e) => {
       to.searchParams.set('shared', '1');
       if (scan) to.searchParams.set('scanned', 'share');
       if (got) to.searchParams.set('got', got);
+      if (got && dl) to.searchParams.set('dl', '1');
       return Response.redirect(to.href, 303);
     })());
     return;
