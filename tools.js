@@ -640,11 +640,13 @@
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('blur', onLeave);
     window.addEventListener('pagehide', onLeave);
+    QS.report('scan-pressed', {});
     QS.hooks.navigate(SCAN_INTENT);
     setTimeout(() => {
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('blur', onLeave);
       window.removeEventListener('pagehide', onLeave);
+      if (!left) QS.report('scan-did-not-open', {});
       if (!left) openPhotos({ note: 'The scanner did not open. Install the latest Quick Sign app to use it. You can take photos instead.' });
     }, 4000);
   };

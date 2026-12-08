@@ -59,6 +59,34 @@
   const btn = (label, fn, cls) => { const b = el('button', cls, label); b.onclick = fn; return b; };
   // The internal API tools.js uses (page tools, OCR, scanning, QR...). Filled in at the end.
   const QS = window.QS = { hooks: {} };
+  // Scan reports (2026-12-08, temporary). His scans kept "not coming through" and a
+  // screenshot cannot say which step lost the file, so each step of a scan or a share
+  // sends one short row to the BlueKeys error log (error_logs allows an anonymous insert
+  // with no user): the step, the page address it came with, Chrome's version. Never the
+  // document, its name or anything typed. Only from the live site. Remove once fixed.
+  const REPORT_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtZXZ1ZXhxdmJram1wdHBiemJtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjExNjA2MDgsImV4cCI6MjA3NjczNjYwOH0.x8OkTCqcjCCo_K-Gy2eWWmbUI_A0GB4ATSYdHoCWWmU';
+  QS.report = (step, detail) => {
+    try {
+      const url = window.QUICKSIGN_REPORT_URL ?? (location.hostname === 'michaelhomere-spec.github.io'
+        ? 'https://lmevuexqvbkjmptpbzbm.supabase.co/rest/v1/error_logs' : null);
+      if (!url) return;
+      const info = {
+        ua: navigator.userAgent, ref: document.referrer || '',
+        standalone: matchMedia('(display-mode: standalone)').matches,
+        sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller)
+      };
+      fetch(url, {
+        method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'application/json', apikey: REPORT_KEY, Authorization: 'Bearer ' + REPORT_KEY, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          error_message: 'quicksign ' + step, error_source: 'quicksign', component_name: step,
+          category: 'quicksign-scan', severity: 'info', route: QS.startSearch || '',
+          browser_info: JSON.stringify(info), error_stack: JSON.stringify(detail || {})
+        })
+      }).catch(() => {});
+    } catch (e) { /* a report never gets in the way */ }
+  };
+  QS.startSearch = location.search;
 
   // ---------- storage: signatures ----------
   const readJSON = (k) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : null; } catch (e) { return null; } };
@@ -630,6 +658,7 @@
       const cache = await caches.open(SHARE_CACHE);
       const key = new URL('shared.pdf', location.href).href;
       const res = await cache.match(key);
+      QS.report(scanned ? 'scan-share-arrived' : 'share-arrived', { found: !!res, got });
       if (!res) {
         if (scanned && QS.hooks.noScan) QS.hooks.noScan(why); else toast('The shared PDF did not come through: ' + why + '.', 12000);
         return;
@@ -638,8 +667,9 @@
       const bytes = new Uint8Array(await res.arrayBuffer());
       await cache.delete(key);
       await openPdf(bytes, name);
+      QS.report(scanned ? 'scan-opened' : 'share-opened', { bytes: bytes.length });
       if (scanned && QS.hooks.scanArrived) await QS.hooks.scanArrived();
-    } catch (err) { console.error(err); toast('Could not read shared file'); }
+    } catch (err) { console.error(err); QS.report('share-failed', { error: String(err && err.message || err).slice(0, 200) }); toast('Could not read shared file'); }
   }
 
   // ---------- items on pages ----------
@@ -1476,8 +1506,10 @@
     let arrived = false;
     const unmark = () => { if (marked && new URLSearchParams(location.search).has(scanned ? 'scanned' : 'opened')) history.replaceState(null, '', location.pathname); };
     if (marked) {
+      QS.report(scanned ? 'scan-launch' : 'open-launch', {});
       setTimeout(() => {
         if (arrived) return;
+        QS.report(scanned ? 'scan-launch-nofile' : 'open-launch-nofile', {});
         unmark();
         console.warn('Quick Sign: a ' + (scanned ? 'scan' : 'file') + ' launch arrived with no file');
         // Only the old app (1.2.0 and before) sends a scan this way; from 1.2.1 a scan comes
@@ -1493,6 +1525,7 @@
       const handle = params && params.files && params.files[0];
       if (!handle) return;
       arrived = true;
+      if (marked) QS.report(scanned ? 'scan-launch-file' : 'open-launch-file', {});
       unmark();
       try {
         const file = await handle.getFile();
