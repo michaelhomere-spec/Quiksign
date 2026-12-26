@@ -275,3 +275,30 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .share-text b { font-size: 15px; }
 .share-text small { color: #64748b; font-size: 13px; line-height: 1.35; }
 .share-copy { flex: none; white-space: nowrap; }
+
+/* Guided signing (2026-12-26): yellow boxes on the fields, a bar that walks through them */
+.page .guides { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.gfield { position: absolute; pointer-events: auto; padding: 0; min-height: 0; margin: 0;
+  background: rgba(250, 204, 21, .22); border: 2px dashed #d97706; border-radius: 4px; box-shadow: none; }
+.gfield .gtag { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; background: #facc15; color: #111827;
+  font: 700 11px/1.2 system-ui, sans-serif; padding: 2px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.gfield.current { border-style: solid; background: rgba(250, 204, 21, .38); animation: gpulse 1.2s ease-in-out infinite; }
+.gfield.current .gtag { background: #f59e0b; }
+.gfield.skipped { opacity: .55; }
+.gfield.done { display: none; }
+@keyframes gpulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, .55); } 50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); } }
+.guidebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; background: #fff; border-top: 1px solid #e2e8f0;
+  padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(15, 23, 42, .08); }
+.guide-track { height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden; margin-bottom: 8px; }
+.guide-track i { display: block; height: 100%; width: 0; background: #16a34a; transition: width .3s; }
+.guide-row { display: flex; align-items: flex-start; gap: 8px; }
+.guide-text { flex: 1; min-width: 0; }
+.guide-step { margin: 0; font-weight: 700; font-size: 16px; }
+.guide-text .muted { margin: 2px 0 0; }
+.guide-x { flex: none; width: 40px; height: 40px; padding: 0; font-size: 18px; }
+.guide-acts { display: flex; gap: 8px; margin-top: 8px; }
+.guide-acts button { flex: 1; min-width: 0; }
+.guide-acts #guideSkip { flex: 0 0 30%; }
+.guide-pill { position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; max-width: calc(100% - 32px); bottom: calc(78px + env(safe-area-inset-bottom)); z-index: 21;
+  background: #f59e0b; color: #111827; border: none; border-radius: 999px; padding: 10px 18px; font-weight: 700;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, .2); white-space: nowrap; }
