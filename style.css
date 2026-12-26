@@ -344,3 +344,6 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .route-sheet .route-copy .row-del { flex: 0 0 auto; }
 .route-sheet .route-add-copy { align-self: flex-start; margin: 0 0 12px; }
 .code-problem { color: #b91c1c; }
+/* In person (2026-12-26) */
+.inperson-banner { background: #fef3c7; border-color: #fcd34d; color: #78350f; flex-wrap: wrap; }
+.route-sheet .route-inperson { align-self: flex-start; text-align: left; }
