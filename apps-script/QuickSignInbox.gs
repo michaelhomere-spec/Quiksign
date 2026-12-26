@@ -35,6 +35,10 @@
  *     them yourself; only a fingerprint of it is kept here). Five wrong tries lock the link
  *     until you send a reminder.
  *
+ *   - Signer uploads (added 2026-12-26): a signer can attach files while signing (an ID, pay
+ *     stubs, insurance), and you can say what to attach. They are emailed to you as soon as the
+ *     signer finishes, and go with the finished copy; other signers and copies never get them.
+ *
  *   - Each of those documents keeps a signing record (who was sent it, opened it, signed or
  *     declined, when by Google's clock, the IP and device their browser reported, and a
  *     SHA-256 fingerprint of each version); it goes out with the finished copy. You can see
@@ -58,7 +62,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 9;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record (2026-12-26)
+const VERSION = 10;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -304,6 +308,8 @@ function signerList_(next) {
     const key = String(x.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
     const name = String(x.name || key || email).replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
     const out = { key: key, name: name, email: email };
+    const ask = String(x && x.ask || '').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 200);
+    if (ask) out.ask = ask;
     // An access code the signer must type before the PDF opens (optional): kept only as a
     // salted fingerprint, never the code itself.
     const code = String(x && x.code || '').trim();
@@ -357,6 +363,50 @@ function inPersonList_(list) {
     const at = Number(x && x.at) || 0;
     return { nm: String(x && x.name || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80), at: at > 1.6e12 && at < Date.now() + 3600000 ? at : Date.now(), ip: c.ip, ua: c.ua };
   }).filter(function (x) { return x.nm; });
+}
+
+const UPLOAD_MAX_FILES = 6, UPLOAD_MAX_BYTES = 8 * 1024 * 1024, UPLOAD_MAX_TOTAL = 18 * 1024 * 1024;
+const UPLOAD_TYPES = /^(application\/pdf|image\/(jpeg|png|heic|heif|webp|gif))$/;
+/** Files a signer attached: emailed to the sender straight away (so nothing waits in this
+ *  script), then attached to the finished copy. Refused whole if one breaks the limits. */
+function takeUploads_(d, files) {
+  if (!Array.isArray(files) || !files.length) return [];
+  if (files.length > UPLOAD_MAX_FILES) throw new Error('At most ' + UPLOAD_MAX_FILES + ' files');
+  let total = 0;
+  const blobs = files.map(function (f, i) {
+    const type = String(f && f.type || '').toLowerCase();
+    if (!UPLOAD_TYPES.test(type)) throw new Error('Only PDFs and pictures can be attached');
+    const bytes = Utilities.base64Decode(String(f.data || ''));
+    if (!bytes.length) throw new Error('An attached file was empty');
+    if (bytes.length > UPLOAD_MAX_BYTES) throw new Error('Each file must be under 8 MB');
+    total += bytes.length;
+    const name = String(f.name || ('file-' + (i + 1))).replace(/[\\/\r\n<>:"|?*]+/g, '-').slice(0, 120) || 'file-' + (i + 1);
+    return Utilities.newBlob(bytes, type, name);
+  });
+  if (total > UPLOAD_MAX_TOTAL) throw new Error('The attached files must be under 18 MB together');
+  return blobs;
+}
+function sendUploads_(d, who, blobs) {
+  if (!blobs.length) return;
+  const owner = d.owner || Session.getEffectiveUser().getEmail();
+  const names = blobs.map(function (b) { return b.getName(); });
+  const msg = GmailApp.createDraft(owner, 'Files from ' + who.name + ': ' + d.title,
+    who.name + ' <' + who.email + '> attached ' + (blobs.length === 1 ? 'this file' : 'these ' + blobs.length + ' files') + ' while signing "' + d.title + '":\n' +
+    names.map(function (n) { return '- ' + n; }).join('\n') + '\n\nThey also go with the finished copy. Other signers and people getting copies do not get them.',
+    { attachments: blobs }).send();
+  d.up = (d.up || []).concat([msg.getId()]);
+  logEv_(d, { e: 'uploaded', i: d.i, reason: names.join(', ').slice(0, 160) });
+}
+function uploadBlobs_(d) {
+  // Gmail takes 25 MB an email: files past 20 MB stay in the emails they came in.
+  const out = []; let total = 0;
+  (d.up || []).forEach(function (id) {
+    try {
+      const m = GmailApp.getMessageById(id);
+      if (m) m.getAttachments().forEach(function (a) { const n = a.getSize(); if (total + n <= 20 * 1024 * 1024) { total += n; out.push(a.copyBlob()); } });
+    } catch (e) { /* the email itself still has them */ }
+  });
+  return out;
 }
 
 function addressOf_(text) {
@@ -595,7 +645,7 @@ function route_(body) {
       f.msg.getThread().addLabel(doneLabel_());
       markDone_(String(body.id));
     }
-    return { ref: d.ref, to: next[0].email, name: next[0].name, waiting: next.length, reminders: d.reminders };
+    return { ref: d.ref, to: next[0].email, name: next[0].name, waiting: next.length, reminders: d.reminders, up: true };
   } finally {
     lock.releaseLock();
   }
@@ -625,6 +675,8 @@ function signerGet_(key, p) {
     signer: { key: d.s[d.i].key, name: d.s[d.i].name, email: d.s[d.i].email }, step: d.i + 1, of: d.s.length,
     signers: d.s.map(function (x) { return { key: x.key, name: x.name }; }),
     seal: d.i + 1 >= d.s.length && !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'),
+    ask: d.s[d.i].ask || '',
+    up: true,                       // this script takes files with the signed copy (v10)
     log: publicLog_(d),
     data: Utilities.base64Encode(currentPdf_(d))
   };
@@ -633,7 +685,7 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', inperson: 'signed in person, on the sender\'s phone', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', uploaded: 'attached files', inperson: 'signed in person, on the sender\'s phone', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
     return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + (x.email ? ' <' + x.email + '>' : '') + ' ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
@@ -650,9 +702,11 @@ function signerDone_(body) {
     const d = docByKey_(key);
     if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
     let bytes = pdfBytes_(body.pdf);
+    const uploads = takeUploads_(d, body.files); // checked before the link is used up
     const props = PropertiesService.getScriptProperties();
     props.deleteProperty('K:' + key); // one use
     const who = d.s[d.i];
+    sendUploads_(d, who, uploads);
     const c = client_(body);
     const h = sha_(bytes);
     logEv_(d, { e: 'signed', i: d.i, ip: c.ip, ua: c.ua, h: h });
@@ -680,13 +734,15 @@ function signerDone_(body) {
     const owner = String(d.owner || Session.getEffectiveUser().getEmail() || '').toLowerCase();
     const had = {};
     had[owner] = true;
+    const ups = uploadBlobs_(d);
+    const upNote = ups.length ? '\n\nFiles the signers attached: ' + ups.map(function (b) { return b.getName(); }).join(', ') + '.' : '';
     if (d.o) {
       const f = find_(d.o);
-      f.msg.reply(FINAL_TEXT + '\n\n' + record, { attachments: [blob] });
+      f.msg.reply(FINAL_TEXT + upNote + '\n\n' + record, { attachments: [blob].concat(ups) });
       f.msg.getThread().addLabel(doneLabel_());
       had[addressOf_(f.msg.getReplyTo() || f.msg.getFrom())] = true;
     } else if (owner) {
-      GmailApp.sendEmail(owner, 'Signed: ' + d.title, FINAL_TEXT + '\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
+      GmailApp.sendEmail(owner, 'Signed: ' + d.title, FINAL_TEXT + upNote + '\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)].concat(ups) });
     }
     d.s.forEach(function (x) {
       const a = addressOf_(x.email);

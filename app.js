@@ -612,6 +612,7 @@
       docSigners = (saved && Array.isArray(saved.signers)) ? saved.signers : [];
       signedHere = (saved && Array.isArray(saved.inPersonDone)) ? saved.inPersonDone.map((y) => y.key) : [];
       inPerson = null;
+      signerFiles = [];
       refreshCompleteBtn();
       exitDraw();
       $('docName').textContent = fileName;
@@ -1567,7 +1568,7 @@
     await saveNow();
     exitDraw();
     endGuide(true);
-    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null; docSigners = []; signedHere = []; inPerson = null;
+    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null; docSigners = []; signedHere = []; inPerson = null; signerFiles = [];
     settings = { wm: null, pn: null };
     $('pages').innerHTML = '';
     show('home');
@@ -2003,12 +2004,14 @@
         if (sealIt) { try { out = await prepareSeal(out); } catch (e) { sealIt = false; console.warn('Quick Sign: no seal slot', e); } }
       }
       const body = route
-        ? { action: 'route', inPerson: await inPersonDoneNow(), id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
+        ? { action: 'route', inPerson: await inPersonDoneNow(), id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code, ask }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}), ...(ask ? { ask } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}), inPerson: await inPersonDoneNow() };
-      let ref = '';
+      let ref = '', upOld = false;
       try {
         const j = await apiPost(body);
         to = j.to || to; ref = j.ref || '';
+        // A script from before uploads keeps no ask: say so rather than let it vanish.
+        if (route && !j.up && route.next.some((x) => x.ask)) upOld = true;
       } catch (e) {
         // An older script cannot send to other signers: nothing went, and Settings says how.
         if (route && /unknown action/i.test(String(e.message))) {
@@ -2025,7 +2028,7 @@
       if (route) {
         await saveNow({ completed: Date.now(), exported: Date.now(), routed: { to: route.next.map((x) => x.name), at: Date.now(), ref, title: inbox ? itemTitle(inbox) : baseName() } });
         const rest = route.next.length > 1 ? ` then ${route.next.slice(1).map((x) => x.name).join(', ')}` : '';
-        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.'), 8000);
+        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.') + (upOld ? ' Your Gmail script is older, so they will not be asked to attach files: paste the latest script (Settings → Gmail Inbox) for that.' : ''), upOld ? 14000 : 8000);
         closeEditor();
         return;
       }
@@ -2072,10 +2075,13 @@
           const code = el('input');
           code.placeholder = 'Access code they must type (optional)'; code.autocomplete = 'off'; code.autocapitalize = 'off'; code.spellcheck = false;
           code.className = 'route-code'; code.setAttribute('aria-label', 'Access code for ' + x.name);
+          const ask = el('input');
+          ask.placeholder = 'Ask them to attach (optional): photo ID, 2 pay stubs'; ask.maxLength = 200; ask.autocomplete = 'off';
+          ask.className = 'route-ask'; ask.setAttribute('aria-label', 'What ' + x.name + ' should attach');
           const here = btn('They are here: sign in person on this phone', () => close({ inPerson: x }), 'ghost small route-inperson');
-          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code, here);
+          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code, ask, here);
           cardEl.append(row);
-          inputs.push({ x, inp, tel, code });
+          inputs.push({ x, inp, tel, code, ask });
         });
         // Copies: people who get the finished PDF and never sign (his CPA, a housing authority).
         const copies = el('div', 'route-copies');
@@ -2112,7 +2118,7 @@
         const cc = (inputs.copies || []).filter((c) => c.em.value.trim()).map((c) => ({ name: c.nm.value.trim().slice(0, 80) || c.em.value.trim(), email: c.em.value.trim() }));
         const badCc = cc.find((c) => !okEmail(c.email));
         if (badCc) { toast(`That is not an email address: ${badCc.email}`); return; }
-        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel, code }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '' }));
+        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel, code, ask }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '', ask: ask ? ask.value.trim().slice(0, 200) : '' }));
         if (!next.length) return;
         const bad = inputs.find(({ inp }) => inp.value.trim() && !okEmail(inp.value));
         if (bad) { toast(`That is not an email address: ${bad.inp.value.trim()}`); return; }
@@ -2238,8 +2244,9 @@
     if (rec && rec.declined) { toast('You declined this one.', 5000); return; }
     const left = guide ? guide.fields.filter((f) => !fieldDone(f)).length : 0;
     if (left && !confirm(`${left} of your fields ${left === 1 ? 'is' : 'are'} still empty. Send it back anyway?`)) return;
-    if (!left && !confirm(`Send your signed copy back to ${sign.by}?`)) return;
-    busy('Sending back…');
+    if (sign.up && sign.ask && !signerFiles.length && !confirm(`${sign.by} asked you to attach: ${sign.ask}. Send without attaching anything?`)) return;
+    if (!left && !confirm(`Send your signed copy back to ${sign.by}${signerFiles.length ? ` with ${signerFiles.length} attached file${signerFiles.length === 1 ? '' : 's'}` : ''}?`)) return;
+    busy(signerFiles.length ? 'Sending back with your files…' : 'Sending back…');
     const me = await clientInfo();
     let out = await buildPdf();
     // The last signature: the signing certificate goes on as the last page.
@@ -2250,7 +2257,7 @@
     }
     let j = null;
     try {
-      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}) }) });
+      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}), ...(signerFiles.length ? { files: await signerFilesBody() } : {}) }) });
       j = await res.json();
     } catch (e) {
       // No answer: once it went, the link is used up.
@@ -2456,12 +2463,50 @@
   const inPersonDoneNow = async () => { const rec = await getRecord().catch(() => null); return (rec && rec.inPersonDone) || []; };
 
   // On a signing link: who asked, which step, and a way to say no.
+  // Files a signer attaches while signing (2026-12-26, his list: "ID, pay stubs, insurance"):
+  // held on this page only, sent with the signed copy, to the sender alone.
+  let signerFiles = [];
+  const UP_MAX = 6, UP_EACH = 8 * 1024 * 1024, UP_TOTAL = 18 * 1024 * 1024;
+  const UP_TYPES = /^(application\/pdf|image\/(jpeg|png|heic|heif|webp|gif))$/;
   function signBanner() {
-    const old = $('pages').querySelector('.sign-banner'); if (old) old.remove();
+    const old = $('pages').querySelector('.sign-banner:not(.inperson-banner)'); if (old) old.remove();
     const b = el('div', 'sign-banner');
     b.append(el('span', 'sign-banner-text', `${docSign.by} asks you to sign${docSign.of > 1 ? ` · signer ${docSign.step} of ${docSign.of}` : ''}`));
+    // Only a script that takes files (v10) gets an Attach button: an older one would drop them.
+    if (docSign.up) b.append(btn(signerFiles.length ? `Files (${signerFiles.length})` : 'Attach files', pickSignerFiles, 'small ghost sign-attach'));
     b.append(btn('Decline', declineAsSigner, 'small ghost'));
+    const box = el('div', 'sign-files');
+    if (docSign.ask) box.append(el('p', 'small sign-ask', `${docSign.by} asks you to attach: ${docSign.ask}`));
+    signerFiles.forEach((f, i) => {
+      const chip = el('span', 'sign-file');
+      chip.append(document.createTextNode(`📎 ${f.name} · ${fmtSize(f.size)}`));
+      const x = el('button', 'row-del'); x.type = 'button'; x.innerHTML = ICONS.x; x.setAttribute('aria-label', 'Remove ' + f.name);
+      x.onclick = () => { signerFiles.splice(i, 1); signBanner(); };
+      chip.append(x); box.append(chip);
+    });
+    if (box.childNodes.length) b.append(box);
     $('pages').prepend(b);
+  }
+  function pickSignerFiles() {
+    const inp = el('input'); inp.type = 'file'; inp.multiple = true; inp.accept = 'application/pdf,image/*';
+    inp.onchange = () => {
+      const add = [...(inp.files || [])];
+      for (const f of add) {
+        const type = (f.type || '').toLowerCase() || (/\.pdf$/i.test(f.name) ? 'application/pdf' : '');
+        if (!UP_TYPES.test(type)) { toast(`${f.name}: only PDFs and pictures can be attached.`, 5000); continue; }
+        if (f.size > UP_EACH) { toast(`${f.name} is over 8 MB.`, 5000); continue; }
+        if (signerFiles.length >= UP_MAX) { toast(`At most ${UP_MAX} files.`, 5000); break; }
+        if (signerFiles.reduce((n, x) => n + x.size, 0) + f.size > UP_TOTAL) { toast('The files must be under 18 MB together.', 5000); break; }
+        signerFiles.push(Object.assign(f, { qsType: type }));
+      }
+      signBanner();
+    };
+    inp.click();
+  }
+  async function signerFilesBody() {
+    const out = [];
+    for (const f of signerFiles) out.push({ name: f.name, type: f.qsType || f.type, data: toB64(new Uint8Array(await f.arrayBuffer())) });
+    return out;
   }
   async function declineAsSigner() {
     const sign = docSign;
@@ -2732,7 +2777,7 @@
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
-      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code };
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);

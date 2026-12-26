@@ -376,6 +376,20 @@ document says so in the reply. **Cancel** takes off what they put on. Script
   the link; **Remind now** sends it again and unlocks it.
 - Script `v: 8`.
 
+### Signer uploads (photo ID, pay stubs)
+
+- **Ask for files** (optional, per signer): "Who signs next" has a box under
+  each signer, **Ask them to attach**, for example `Photo ID and 2 pay stubs`.
+- Their signing page shows the ask and an **Attach files** button: PDFs and
+  pictures (JPEG, PNG, HEIC, WebP, GIF), at most 6 files, 8 MB each, 18 MB in
+  all. Anything else is refused by name. If you asked and they attach
+  nothing, they are asked to confirm before finishing.
+- The files go only to you: one email, "Files from NAME: title", as soon as
+  that signer finishes. They are never sent to the next signer. The finished
+  reply and your own copy carry them again, and the signing record says who
+  attached what.
+- Script `v: 10`.
+
 ### Tamper seal (free, self-made certificate)
 
 When everyone has signed, the finished PDF is sealed: a digital signature over

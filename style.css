@@ -347,3 +347,9 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 /* In person (2026-12-26) */
 .inperson-banner { background: #fef3c7; border-color: #fcd34d; color: #78350f; flex-wrap: wrap; }
 .route-sheet .route-inperson { align-self: flex-start; text-align: left; }
+/* Signer uploads (2026-12-26) */
+.sign-banner { flex-wrap: wrap; }
+.sign-files { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sign-ask { margin: 2px 0; color: #78350f; overflow-wrap: anywhere; }
+.sign-file { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #fff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 0 0 0 8px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.sign-file .row-del { padding: 8px 10px; }
