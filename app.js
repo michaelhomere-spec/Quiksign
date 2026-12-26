@@ -2509,6 +2509,60 @@
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
   }
 
+  // A "Sign now" link in his own Inbox email (2026-12-26, his ask: open the document straight
+  // from the email, "instead of me having to select the PDF app to open"):
+  // #inbox=<file name, URL-encoded>. It names the PDF by what the sender knows when writing
+  // the email, its attachment file name (or the subject), never the Inbox key: the key stays
+  // on this phone. Opens the newest unsigned Inbox document whose file name matches, else
+  // whose subject does; nothing matching opens the Inbox list and says so.
+  const INBOX_LINK = /^#inbox=([^#]{1,600})$/;
+  const linkWords = (s) => String(s || '').toLowerCase().replace(/^\s*(re|fwd?):\s*/g, '').replace(/^\s*quicksign:\s*/i, '').replace(/\.pdf$/i, '').replace(/\s+/g, ' ').trim();
+  // Best match for the link's words: the file name exactly, then the subject exactly, then a
+  // subject that contains them. Newest first within each (the list comes newest first).
+  function inboxLinkMatch(list, want) {
+    const w = linkWords(want);
+    if (!w) return null;
+    const byName = list.filter((it) => linkWords(it.name) === w);
+    if (byName.length) return byName[0];
+    const bySubject = list.filter((it) => linkWords(it.subject) === w);
+    if (bySubject.length) return bySubject[0];
+    return list.find((it) => w.length >= 4 && linkWords(it.subject).includes(w)) || null;
+  }
+  function checkInboxLink() {
+    const m = location.hash.match(INBOX_LINK);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname);
+    let want = m[1];
+    try { want = decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (e) { /* use it as it came */ }
+    // gmail.js and drive.js (the Google Inbox, Settings) load after this file: wait for them.
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => openInboxLink(want), { once: true });
+    else openInboxLink(want);
+    return true;
+  }
+  async function openInboxLink(want) {
+    if (!getInbox()) {
+      toast('Connect your Inbox on this phone first, then tap Sign now in the email again.', 9000);
+      inboxSetup();
+      return;
+    }
+    busy('Finding the document…');
+    let list;
+    try { list = (await api('list')).items || []; }
+    catch (e) { busy(''); show('inbox'); refreshInboxList(); return; }
+    busy('');
+    gotInboxItems(list);
+    renderWaiting();
+    // Unsigned only: one already completed on this phone is not opened again.
+    let docs = [];
+    try { docs = await DB.all(); } catch (e) { /* none on this phone */ }
+    const finished = new Set(docs.filter((d) => d.inbox && d.inbox.id && d.completed && !d.deletedAt).map((d) => d.inbox.id));
+    const it = inboxLinkMatch(list.filter((x) => !finished.has(x.id)), want);
+    if (it) { await openInboxItem(it); return; }
+    show('inbox'); renderInboxList();
+    toast(`"${want}" is not waiting in your Inbox (it may be signed already). Here is everything that is.`, 9000);
+  }
+  QS.inboxLinkMatch = inboxLinkMatch;
+
   // ---------- share / save sheet ----------
   const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
   function openSheet(files, msg) {
@@ -2603,8 +2657,8 @@
     openConnect(m[1]);
     return true;
   }
-  window.addEventListener('hashchange', () => { if (!checkConnectLink()) checkSignLink(); });
-  if (!checkConnectLink() && !checkSignLink()) loadShared();
+  window.addEventListener('hashchange', () => { if (!checkConnectLink() && !checkSignLink()) checkInboxLink(); });
+  if (!checkConnectLink() && !checkSignLink() && !checkInboxLink()) loadShared();
 
   // "Open with" Quick Sign (2026-12-04): Android's Open with list hands the
   // PDF to the Quick Sign app (android/), and Chrome passes it here. Same
