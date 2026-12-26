@@ -347,6 +347,37 @@ as well as by email. Gmail-script Inbox only.
 - The script calls BlueKeys over the internet for this, so after the update
   Google asks you to allow external requests. It reports `v: 6`.
 
+### Tamper seal (free, self-made certificate)
+
+When everyone has signed, the finished PDF is sealed: a digital signature over
+the whole file (a certification signature that allows no changes). If anyone
+changes the file afterwards, Adobe Reader says it was altered since it was
+signed. Gmail-script Inbox only (script `v: 7`).
+
+- **Free, and the key stays in Google.** The Gmail script makes its own RSA key
+  and certificate the first time it is needed and keeps them in its own
+  properties. The key never leaves the Google account; the phone never sees it.
+- **How it works.** The last signer's Quick Sign adds the signing certificate
+  page, then an empty, invisible signature slot (8 KB); the script fills the
+  slot with its signature over every byte but the slot. The record sent with
+  the finished copy says "the finished file was sealed", and its
+  "Finished file SHA-256" is the sealed file's. The certificate page prints the
+  fingerprint of the signed pages.
+- **Complete** on an Inbox document (sent straight back, no other signers) is
+  sealed too.
+- **Not verified, until trusted.** A self-made certificate is not on Adobe's
+  trusted list, so Adobe shows the signer as "validity unknown / not verified"
+  while still catching any change. Settings → **Tamper seal** → Show the seal
+  certificate → Save the certificate gives a `.cer` file; in Adobe Reader:
+  Preferences → Signatures → Identities & Trusted Certificates → Trusted
+  Certificates → Import, then tick "Use this certificate as a trusted root" and
+  "Certified documents". Adobe's green check for everyone needs a paid (AATL)
+  certificate, which was not chosen.
+- **When it is not sealed** (the signer's Quick Sign was out of date, or the file
+  is over 15 MB), the finished copy still goes, and the record says it was not
+  sealed and why. Phone PDF viewers mostly do not show digital signatures; Adobe
+  Reader does.
+
 ### Starting a request from another system (BlueKeys)
 
 A system that holds the script's address and private key can start a request
