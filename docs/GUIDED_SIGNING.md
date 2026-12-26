@@ -259,6 +259,38 @@ SHA-256 fingerprint of each version.
   again, at most 3 times. The script sets itself a 12-hourly timer the first
   time it sends a PDF on (Google asks to allow it when the script is deployed).
 
+### Templates
+
+A lease, an addendum or any form you send often is set up once:
+
+1. Open it, set **Tools → Signers & order**, and mark each person's spots.
+2. **Tools → Save as template**, and name it ("Lease, 169 Thomas").
+3. The home screen lists it under **Templates**. Tap it to start a new
+   document: its own copy, with the same spots, the same signers in the same
+   order, and any fixed text. The template itself never changes; **⋯** renames
+   or deletes it (documents started from it are kept).
+
+A template never keeps a signature, a drawing or a filled-in field: those
+belong to one document. It keeps the signers' names but not their emails (the
+next lease is someone else's), except your own. Saving under a template's name
+again asks, then replaces it.
+
+### Filed in Google Drive by property
+
+With Google Drive on (Settings → Google Drive) and **Save automatically** on,
+the finished copy of a document sent to other signers is saved by the Gmail
+script when the last person signs, named "<document> - signed YYYY-MM-DD.pdf".
+Your copy of the signing record says where.
+
+**Folders by property** (Settings → Google Drive) picks the folder: a rule of
+words and a folder, such as "169 Thomas" → "Sotrel Thomas LLC". The first rule
+whose words are in the document's name or its email subject wins, and the copy
+goes in that folder inside the Quick Sign folder (made the first time). No rule
+matches: the Quick Sign folder itself. The same rules apply to every PDF you
+export or complete. If Drive refuses (full, or the script's Drive permission
+is gone), the finished copy still goes out by email and the record says it was
+not saved.
+
 ### Starting a request from another system (BlueKeys)
 
 A system that holds the script's address and private key can start a request
@@ -288,7 +320,8 @@ reply to, the finished copy goes to the script owner's Gmail and to each signer.
 completed in Quick Sign" means it was sent back without the other signers.
 
 The Gmail script needs the version from 2026-12-26 for this (it answers `ping`
-with `v: 4`; `v: 3` sends to other signers without the record, decline,
-cancel, status or reminders). An older script refuses, nothing is sent, and Settings → Gmail
+with `v: 5`; `v: 4` does all of it but file the finished copy in Drive; `v: 3`
+sends to other signers without the record, decline, cancel, status or
+reminders). An older script refuses, nothing is sent, and Settings → Gmail
 Inbox shows how to update it.
 

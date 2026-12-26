@@ -84,4 +84,8 @@ To turn it on, once, in Google Cloud (console.cloud.google.com): make a project,
 **Through the Gmail script** (for someone who already set up the Inbox):
 Signed PDFs can be saved to one folder in your Google Drive ("Quick Sign" unless you type another). It goes through the same Apps Script as the Inbox, so there is no second sign-in. With **Save automatically** on, every PDF you export or complete is saved there; saving the same document again replaces its earlier copy (the old one goes to the Drive trash, after the new one is saved). **Save to Google Drive** on the export screen saves one by hand. PDFs only, 30 MB at most. The script only writes into that folder and only replaces copies it saved there.
 
+**Folders by property** (in the same card): a rule such as "169 Thomas" → "Sotrel Thomas LLC" puts every PDF whose name or email subject has those words in that folder inside the Quick Sign folder. A document sent to other signers is filed there by the script when the last person signs, as "<document> - signed YYYY-MM-DD.pdf".
+
+**Templates**: Tools → Save as template keeps a document's signer spots, signers and fixed text (never a signature or a filled field, never a signer's email but your own). The home screen lists them; tap one to start a new document from it. See `docs/GUIDED_SIGNING.md`.
+
 A script set up before December 2026 needs one update (Settings shows these steps and copies the new script for you): paste `apps-script/QuickSignInbox.gs` over the old code and save, then **Deploy → Manage deployments → the pencil (Edit) → Version: New version → Deploy**, and allow the Google Drive permission. The Web app URL stays the same, so the Inbox stays connected.

@@ -243,7 +243,8 @@
     refreshSigLists();
     let docs = [];
     try { docs = await DB.all(); } catch (e) { /* ignore */ }
-    const live = docs.filter((d) => !d.deletedAt).sort((a, b) => b.updated - a.updated);
+    const live = docs.filter((d) => !d.deletedAt && !d.template).sort((a, b) => b.updated - a.updated);
+    refreshTemplates(docs.filter((d) => d.template && !d.deletedAt));
     const trashCount = docs.filter((d) => d.deletedAt).length + getSigTrash().length;
     const box = $('recentList'); box.innerHTML = '';
     $('recentWrap').hidden = !live.length;
@@ -1950,7 +1951,7 @@
       busy(route ? `Sending to ${route.next[0].name}…` : 'Sending back…');
       out = await buildPdf(route ? { slots: true } : {});
       const body = route
-        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })), ...(await clientInfo()) }
+        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key };
       let ref = '';
       try {
@@ -2370,6 +2371,109 @@
     wrap.onclick = (e) => { if (e.target === wrap) close(); };
     document.body.append(wrap);
   }
+
+  // ---------- templates ----------
+  // A document saved once with its spots (who signs where), its signers and any fixed text, to
+  // start the next one from. A template never keeps a signature, a drawing or a filled field:
+  // those belong to one document. Stored beside the documents, marked template, never in Recent.
+  const keepInTemplate = (it) => it.type !== 'sig' && !it.field;
+  function templateSigners() {
+    // The signers' order and names come along; their emails do not (the next lease is someone
+    // else's), except your own.
+    const me = String((getInbox() || {}).email || '').toLowerCase();
+    return docSigners.map((x) => ({ key: x.key, name: x.name, email: me && String(x.email || '').toLowerCase() === me ? x.email : '' }));
+  }
+  async function saveAsTemplate() {
+    if (!pdfBytes) return;
+    await saveNow();
+    let tpls = [];
+    try { tpls = (await DB.all()).filter((d) => d.template && !d.deletedAt); } catch (e) { /* none */ }
+    const rec = docId ? await DB.get(docId).catch(() => null) : null;
+    const from = rec && rec.fromTemplate && tpls.find((t) => t.id === rec.fromTemplate);
+    const typed = prompt('Name this template (for example "Lease, 169 Thomas"):', from ? from.name.replace(/\.pdf$/i, '') : baseName());
+    if (!typed || !typed.trim()) return;
+    const name = typed.trim().replace(/\.pdf$/i, '').slice(0, 120);
+    const same = tpls.find((t) => t.name.replace(/\.pdf$/i, '').toLowerCase() === name.toLowerCase());
+    if (same && !confirm(`Replace the template "${name}" with this one?`)) return;
+    const kept = items.filter(keepInTemplate), left = items.length - kept.length;
+    const t = {
+      id: same ? same.id : 't' + Date.now(), template: true, name: name + '.pdf',
+      pdf: new Blob([pdfBytes], { type: 'application/pdf' }), items: kept.map(serial), inks: [],
+      signers: templateSigners(), wm: settings.wm || null, pn: settings.pn || null,
+      created: same ? same.created : Date.now(), updated: Date.now(), used: same ? same.used : 0
+    };
+    try { await DB.put(t); } catch (e) { console.error(e); toast('Could not save the template on this device'); return; }
+    const slots = kept.filter((it) => it.type === 'slot').length;
+    toast(`${same ? 'Updated' : 'Saved'} the template "${name}"` + (slots ? `, with ${slots} signer spot${slots === 1 ? '' : 's'}` : '') +
+      (left ? '. Signatures and filled-in fields are not kept in a template' : '') + '. Start from it on the home screen.', 7000);
+  }
+  // A new document from a template: its own copy, so the template stays as it was.
+  async function useTemplate(id) {
+    try {
+      const t = await DB.get(id);
+      if (!t) { toast('Template not found'); return; }
+      const bytes = new Uint8Array(await t.pdf.arrayBuffer());
+      const rec = {
+        id: 'd' + Date.now(), name: t.name, pdf: new Blob([bytes], { type: 'application/pdf' }),
+        items: (t.items || []).map((x) => ({ ...x })), inks: [], signers: (t.signers || []).map((x) => ({ ...x })),
+        wm: t.wm || null, pn: t.pn || null, fromTemplate: t.id, created: Date.now(), updated: Date.now()
+      };
+      await DB.put(rec);
+      t.used = Date.now(); await DB.put(t).catch(() => {});
+      await openPdf(bytes, rec.name, rec);
+      toast('A new document from the template. The template itself is unchanged.');
+    } catch (e) { console.error(e); toast('Could not open the template'); }
+  }
+  function refreshTemplates(tpls) {
+    const wrap = $('tplWrap'), list = $('tplList');
+    if (!wrap) return;
+    list.innerHTML = '';
+    wrap.hidden = !tpls.length;
+    tpls.sort((a, b) => (b.used || b.updated) - (a.used || a.updated));
+    for (const t of tpls) {
+      const row = el('div', 'drow');
+      const main = el('button', 'row-main');
+      const text = el('span', 'row-text');
+      const slots = (t.items || []).filter((it) => it.type === 'slot').length;
+      const meta = el('small');
+      meta.append(el('span', 'pill gray', 'Template'), document.createTextNode(' ' + (slots ? `${slots} signer spot${slots === 1 ? '' : 's'}` : 'no signer spots') + (t.used ? ' · used ' + when(t.used) : '')));
+      text.append(el('b', null, t.name.replace(/\.pdf$/i, '')), meta);
+      main.append(icon('file', 'row-ic'), text);
+      main.onclick = () => useTemplate(t.id);
+      main.setAttribute('aria-label', 'Start a document from ' + t.name.replace(/\.pdf$/i, ''));
+      const more = el('button', 'row-del', '⋯');
+      more.setAttribute('aria-label', 'Rename or delete ' + t.name.replace(/\.pdf$/i, ''));
+      more.onclick = (e) => { e.stopPropagation(); templateMenu(t); };
+      row.append(main, more);
+      list.append(row);
+    }
+  }
+  function templateMenu(t) {
+    const label = t.name.replace(/\.pdf$/i, '');
+    const wrap = el('div', 'sheet route-sheet');
+    const cardEl = el('div', 'sheet-card');
+    const close = () => wrap.remove();
+    cardEl.append(el('p', null, label));
+    const signers = (t.signers || []).map((x) => x.name).filter(Boolean);
+    cardEl.append(el('p', 'muted small route-note', signers.length ? 'Signers, in order: ' + signers.join(', ') + '.' : 'No signers set. Add them with Tools, Signers & order, after you start a document.'));
+    const col = el('div', 'col');
+    col.append(btn('Start a document from it', () => { close(); useTemplate(t.id); }, 'primary big'));
+    col.append(btn('Rename', async () => {
+      const n = prompt('Template name:', label);
+      if (!n || !n.trim()) return;
+      t.name = n.trim().replace(/\.pdf$/i, '').slice(0, 120) + '.pdf'; t.updated = Date.now();
+      await DB.put(t); close(); refreshHome();
+    }, 'big'));
+    col.append(btn('Delete template', async () => {
+      if (!confirm(`Delete the template "${label}"? Documents you started from it are kept.`)) return;
+      await DB.del(t.id); close(); toast('Template deleted'); refreshHome();
+    }, 'big danger-btn'));
+    col.append(btn('Close', close, 'ghost'));
+    cardEl.append(col); wrap.append(cardEl);
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    document.body.append(wrap);
+  }
+  QS.hooks.saveTemplate = saveAsTemplate;
 
   // A signing link (from an email the Gmail script sent): #sign=<script>~<key>. It opens the
   // PDF as it stands, for that person, and works once.

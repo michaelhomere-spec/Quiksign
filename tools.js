@@ -83,7 +83,8 @@
         ['▦', 'Blur', () => { QS.placeMark('blur'); toast('Blur: that part is pixelated when you export', 4000); }]
       ]),
       toolGroup('Signing', [
-        ['👥', 'Signers & order', () => QS.hooks.openSigners && QS.hooks.openSigners()]
+        ['👥', 'Signers & order', () => QS.hooks.openSigners && QS.hooks.openSigners()],
+        ['📋', 'Save as template', () => QS.hooks.saveTemplate && QS.hooks.saveTemplate()]
       ]),
       toolGroup('Pages', [
         ['✨', 'Scan look', openLook],

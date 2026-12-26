@@ -333,3 +333,8 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .sign-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sign-banner button { flex: none; }
 .out-sheet .out-signer { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; min-width: 0; overflow-wrap: anywhere; }
+
+.set-rules { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 12px; }
+.set-rules input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
+.set-rule { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.set-rule span { flex: 1; min-width: 0; overflow-wrap: anywhere; }

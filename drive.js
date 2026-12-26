@@ -55,6 +55,20 @@
   const set = (patch) => QS.writeJSON(KEY, { ...get(), ...patch });
   const forget = (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } };
   const folderOf = () => get().folder || DEFAULT_FOLDER;
+  // Folders by property (2026-12-26, his ask: auto-file "in the right folder", he files by
+  // property LLC): rules of words -> a folder inside the Quick Sign folder. The first rule
+  // whose words are in the document's name or email subject picks the folder; no match, the
+  // Quick Sign folder itself.
+  const rulesOf = () => (Array.isArray(get().rules) ? get().rules : []);
+  function subFolderFor(text) {
+    const t = String(text || '').toLowerCase();
+    const r = rulesOf().find((x) => x.match && t.includes(String(x.match).toLowerCase()));
+    return r ? cleanFolder(r.folder) : '';
+  }
+  async function textOfDoc(file, docId) {
+    const doc = docId ? await QS.getDoc(docId).catch(() => null) : null;
+    return [file && file.name, doc && doc.name, doc && doc.routed && doc.routed.title, doc && doc.inbox && doc.inbox.subject].filter(Boolean).join(' | ');
+  }
   // A connection made before Sign in with Google existed has no method: it is the script.
   const methodOf = () => get().method || (get().on ? 'script' : '');
   const viaGoogle = () => methodOf() === 'google';
@@ -150,8 +164,26 @@
     ]);
     return { body, type: 'multipart/related; boundary=' + b };
   }
+  async function googleSubFolder(parent, name) {
+    if (!name) return parent;
+    const ids = get().subIds || {};
+    if (ids[name]) {
+      try {
+        const f = await gapi(`${API}/files/${encodeURIComponent(ids[name])}?fields=id,name,trashed,parents`);
+        if (!f.trashed && (f.parents || []).includes(parent.id)) return f;
+      } catch (e) { if (needsSignIn(e)) throw e; }
+    }
+    const q = `name = '${name.replace(/['\\]/g, '\\$&')}' and mimeType = '${FOLDER_MIME}' and trashed = false and '${parent.id}' in parents`;
+    const list = await gapi(`${API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`);
+    let f = list.files && list.files[0];
+    if (!f) f = await gapi(`${API}/files?fields=id,name`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parent.id] }) });
+    set({ subIds: { ...ids, [name]: f.id } });
+    return f;
+  }
   async function saveGoogle(file, docId) {
-    const folder = await googleFolder();
+    const base = await googleFolder();
+    const sub = subFolderFor(await textOfDoc(file, docId));
+    const folder = await googleSubFolder(base, sub);
     const doc = await QS.getDoc(docId).catch(() => null);
     const prev = doc && doc.drive && doc.drive.method === 'google' ? doc.drive.id : '';
     let j = null, replaced = false;
@@ -168,7 +200,7 @@
     }
     const url = j.webViewLink || `https://drive.google.com/file/d/${j.id}/view`;
     if (docId) await QS.patchDoc(docId, { drive: { method: 'google', id: j.id, url, at: Date.now() }, drivePending: null }).catch(() => {});
-    return { id: j.id, url, name: j.name || file.name, folder: get().folder, folderUrl: get().folderUrl, replaced };
+    return { id: j.id, url, name: j.name || file.name, folder: sub ? `${get().folder}/${sub}` : get().folder, folderUrl: sub ? `https://drive.google.com/drive/folders/${folder.id}` : get().folderUrl, replaced };
   }
   async function googleEmail() {
     try { const a = await gapi(`${API}/about?fields=user(emailAddress)`); return (a.user && a.user.emailAddress) || ''; }
@@ -204,11 +236,23 @@
     const doc = await QS.getDoc(docId).catch(() => null);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const prev = doc && doc.drive && doc.drive.method !== 'google' ? doc.drive.id : '';
-    const j = await QS.apiPost({ action: 'save', folder: folderOf(), name: file.name, pdf: QS.toB64(bytes), replaceId: prev || '' });
-    set({ folder: j.folder, folderUrl: j.folderUrl });
+    const sub = subFolderFor(await textOfDoc(file, docId));
+    const j = await QS.apiPost({ action: 'save', folder: folderOf(), sub, name: file.name, pdf: QS.toB64(bytes), replaceId: prev || '' });
+    if (!sub) set({ folder: j.folder, folderUrl: j.folderUrl });
     if (docId) await QS.patchDoc(docId, { drive: { method: 'script', id: j.id, url: j.url, at: Date.now() } }).catch(() => {});
     return j;
   }
+
+  // Where the finished copy of a document sent to other signers goes: the Gmail script files it
+  // there when the last person signs (only when Drive is on and saving automatically).
+  QS.drive = {
+    target(title, more) {
+      if (!isOn() || get().auto === false) return null;
+      const d = new Date(), ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const name = `${String(title || 'document').replace(/\.pdf$/i, '').replace(/[\\/]/g, '-').slice(0, 150)} - signed ${ymd}.pdf`;
+      return { base: folderOf(), sub: subFolderFor([title, more].filter(Boolean).join(' | ')), name };
+    }
+  };
 
   async function save(file, docId) {
     if (file.size > MAX_BYTES) throw new Error(`This PDF is ${QS.fmtSize(file.size)}. Drive saving takes 30 MB at most: tap Make smaller first`);
@@ -381,6 +425,7 @@
         ? 'PDFs only. Your PDFs also stay on this phone. Google keeps you signed in for an hour at a time; after that, a save asks for one tap.'
         : 'PDFs only. Your PDFs also stay on this phone.', 'set-text muted'),
       d.outdated && methodOf() === 'script' ? updateNote() : null,
+      rulesBox(d),
       btn('Change folder', () => { editingFolder = true; render(); }, 'wide'),
       btn('Stop saving to Drive', () => {
         if (!confirm('Stop saving to Google Drive on this phone? What is already in Drive stays there.')) return;
@@ -392,6 +437,29 @@
         }
         set({ on: false, method: '', folderId: '' }); render(); toast('Stopped saving to Drive');
       }, 'ghost wide danger-btn'));
+  }
+
+  function rulesBox(d) {
+    const wrap = el('div', 'set-rules');
+    wrap.append(el('b', null, 'Folders by property'),
+      p(`A PDF whose name or email subject has these words goes in that folder inside "${d.folder || DEFAULT_FOLDER}". Others go in "${d.folder || DEFAULT_FOLDER}" itself.`, 'set-text muted'));
+    rulesOf().forEach((r, i) => {
+      const row = el('div', 'set-rule');
+      row.append(el('span', null, `"${r.match}" → ${r.folder}`), btn('✕', () => {
+        set({ rules: rulesOf().filter((_, k) => k !== i) }); render();
+      }, 'small ghost'));
+      row.lastChild.setAttribute('aria-label', `Remove the rule for ${r.match}`);
+      wrap.append(row);
+    });
+    const m = el('input'); m.placeholder = 'Words, e.g. 169 Thomas'; m.id = 'ruleMatch'; m.maxLength = 60; m.autocomplete = 'off';
+    const f = el('input'); f.placeholder = 'Folder, e.g. Sotrel Thomas LLC'; f.id = 'ruleFolder'; f.maxLength = 100; f.autocomplete = 'off';
+    wrap.append(m, f, btn('Add rule', () => {
+      const match = m.value.trim(), folder = cleanFolder(f.value);
+      if (!match || !f.value.trim()) { toast('Type the words and the folder'); return; }
+      set({ rules: [...rulesOf().filter((x) => x.match.toLowerCase() !== match.toLowerCase()), { match, folder }] });
+      render(); toast(`PDFs with "${match}" go in ${folder}`);
+    }, 'wide'));
+    return wrap;
   }
 
   // The script in their Google account is from before Drive saving.

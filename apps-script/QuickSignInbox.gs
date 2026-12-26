@@ -43,7 +43,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 4;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders (2026-12-26)
+const VERSION = 5;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -450,7 +450,8 @@ function route_(body) {
       ref: newKey_().slice(0, 24), o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
       title: f ? cleanTitle_(f.msg.getSubject()) : cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
       by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || owner || 'Quick Sign',
-      owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb
+      owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb,
+      fd: body.folder && body.folder.base ? { base: folderName_(body.folder.base), sub: body.folder.sub ? folderName_(body.folder.sub) : '', name: String(body.folder.name || '').replace(/[\\/]/g, '-').slice(0, 200) } : null
     };
     const c = client_(body);
     logEv_(d, { e: 'started', ip: c.ip, ua: c.ua, from: f ? addressOf_(f.msg.getReplyTo() || f.msg.getFrom()) : '' });
@@ -498,8 +499,8 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired' }[x.e] || x.e;
-    return '- ' + t(x.at) + ': ' + (x.e === 'completed' ? what : x.name + ' <' + x.email + '> ' + what) +
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive' }[x.e] || x.e;
+    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
   return 'Signing record (' + d.ref + '):\n' + lines.join('\n') + (finalHash ? '\nFinished file SHA-256: ' + finalHash : '') +
@@ -531,8 +532,9 @@ function signerDone_(body) {
     }
     d.status = 'done';
     logEv_(d, { e: 'completed', h: h });
+    const filed = fileFinal_(d, bytes);
     saveDoc_(d);
-    const record = recordText_(d, h);
+    const record = recordText_(d, h) + (filed ? '\nSaved to Google Drive: ' + filed : '');
     const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
     // One copy each, never two (his words, 2026-12-26: "only one though not 2 duplicates"):
     // the reply on the email it came in on (or, for a PDF from anywhere else, a copy to you),
@@ -561,6 +563,25 @@ function signerDone_(body) {
     return { done: true, by: d.by, signed: who.name, ref: d.ref };
   } finally {
     lock.releaseLock();
+  }
+}
+
+// The finished copy into Drive, in the folder the app picked when it was sent (folders by
+// property). A failure is recorded and never stops the finished copy going out.
+function fileFinal_(d, bytes) {
+  if (!d.fd) return '';
+  try {
+    const base = folder_(d.fd.base);
+    const f = d.fd.sub ? subFolder_(base, d.fd.sub) : base;
+    let name = d.fd.name || d.n;
+    if (!/\.pdf$/i.test(name)) name += '.pdf';
+    f.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+    const path = base.getName() + (d.fd.sub ? '/' + f.getName() : '') + '/' + name;
+    logEv_(d, { e: 'filed', path: path });
+    return path;
+  } catch (e) {
+    logEv_(d, { e: 'notfiled', reason: String(e && e.message || e).slice(0, 200) });
+    return '';
   }
 }
 
@@ -698,6 +719,13 @@ function folder_(name) {
   return f;
 }
 
+/** A folder inside another (folders by property: "Quick Sign/Sotrel Thomas LLC"). */
+function subFolder_(parent, name) {
+  const n = folderName_(name);
+  const found = parent.getFoldersByName(n);
+  return found.hasNext() ? found.next() : parent.createFolder(n);
+}
+
 function drive_(name) {
   const f = folder_(name);
   return { folder: f.getName(), folderUrl: f.getUrl(), email: Session.getEffectiveUser().getEmail() };
@@ -712,7 +740,8 @@ function inFolder_(file, folder) {
 /** Saves one PDF into the folder. With replaceId, the copy saved before is moved to the
  *  Drive trash, but only after the new one is saved, and only if it is in this folder. */
 function save_(body) {
-  const f = folder_(body.folder);
+  const base = folder_(body.folder);
+  const f = body.sub ? subFolder_(base, body.sub) : base;
   const bytes = Utilities.base64Decode(String(body.pdf || ''));
   if (bytes.length < 5 || bytes[0] !== 37 || bytes[1] !== 80 || bytes[2] !== 68 || bytes[3] !== 70) throw new Error('That is not a PDF');
   if (bytes.length > MAX_SAVE_BYTES) throw new Error('This PDF is too large to save to Drive (35 MB at most)');
@@ -726,5 +755,5 @@ function save_(body) {
       if (!old.isTrashed() && inFolder_(old, f)) { old.setTrashed(true); replaced = true; }
     } catch (e) { /* already gone: nothing to replace */ }
   }
-  return { id: file.getId(), url: file.getUrl(), name: file.getName(), folder: f.getName(), folderUrl: f.getUrl(), replaced: replaced };
+  return { id: file.getId(), url: file.getUrl(), name: file.getName(), folder: body.sub ? base.getName() + '/' + f.getName() : f.getName(), folderUrl: f.getUrl(), replaced: replaced };
 }
