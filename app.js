@@ -1005,6 +1005,28 @@
       return { name: name || em[1], email: em[1] };
     }).filter(Boolean);
   }
+  // Bulk send (2026-12-26, his list: "bulk send"): one person per line, each gets their own copy.
+  // "Jose Alvarez, jose@example.com, (973) 555-0123" or "Jose Alvarez <jose@example.com>".
+  const BULK_MAX = 25;
+  function parseBulk(text) {
+    const people = [], bad = [], seen = new Set();
+    let dupes = 0;
+    String(text || '').split(/\r?\n/).forEach((line, i) => {
+      if (!line.trim()) return;
+      const em = line.match(/<?([^\s<>@,;"']+@[^\s<>@,;"']+\.[a-z]{2,})>?/i);
+      if (!em) { bad.push({ n: i + 1, line: line.trim().slice(0, 60) }); return; }
+      let rest = line.replace(em[0], ' ');
+      const ph = rest.match(PHONE_IN_TEXT);
+      const phone = ph ? usMobile(ph[0]) : '';
+      if (ph && phone) rest = rest.replace(ph[0], ' ');
+      const email = em[1];
+      if (seen.has(email.toLowerCase())) { dupes++; return; }
+      seen.add(email.toLowerCase());
+      const name = rest.replace(/[,;:()"<>\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || email.split('@')[0];
+      people.push({ name, email, phone });
+    });
+    return { people, bad, dupes };
+  }
   const listedSigners = () => (docSign ? (docSign.signers || []) : parseSigners(docInbox && docInbox.note));
   function signerNames() {
     const out = {};
@@ -1991,6 +2013,7 @@
         const pick = await chooseNextSigner(others, inbox ? shortFrom(inbox.from) : null);
         if (!pick) return;
         if (pick.inPerson) { startInPerson(pick.inPerson); return; }
+        if (pick.bulk) { await sendBulk(pick, inbox, sentAt); return; }
         route = pick.next.length ? pick : null;
         if (!route && !inbox) return;
       } else if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(inbox.from)}?`)) return;
@@ -2044,6 +2067,79 @@
     finally { completing = false; $('edComplete').disabled = false; }
   };
 
+  // Bulk send (2026-12-26): the same PDF as a separate request for each person in the first
+  // signer's place, one route call each (no script change). The key per address means a send
+  // tried again never asks anyone twice: the script answers a repeat with the first request.
+  // The copies are kept on this document as one group, shown as one row in Out for signing.
+  // From the Inbox, each copy is its own request (not a reply on that email, which would get
+  // one reply per person), and the email leaves Waiting for you on this phone.
+  const routeNext = (x) => ({ key: x.key, name: x.name, email: x.email, ...(x.phone ? { phone: x.phone } : {}), ...(x.code ? { code: x.code } : {}), ...(x.ask ? { ask: x.ask } : {}) });
+  async function sendBulk(pick, inbox, sentAt) {
+    const { role, people } = pick.bulk;
+    busy(`Getting ${people.length} copies ready…`);
+    const out = await buildPdf({ slots: true });
+    const pdf = toB64(out), inP = await inPersonDoneNow(), info = await clientInfo();
+    const folder = (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null;
+    const base = (docId || (inbox && inbox.id) || 'doc') + ':bulk' + (sentAt ? '#r' + Date.now() : '');
+    const group = { at: Date.now(), title: inbox ? itemTitle(inbox) : baseName(), copies: [] };
+    let upOld = false;
+    const sendSome = async (list) => {
+      const failed = [];
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        busy(`Sending ${group.copies.length + failed.length + 1} of ${people.length}: ${p.name}…`);
+        const next = [routeNext({ key: role.key, name: p.name, email: p.email, phone: p.phone, ask: role.ask }), ...pick.next.map(routeNext)];
+        const body = { action: 'route', inPerson: inP, id: '', title: fileName, url: getInbox().url, by: pick.by, name: baseName() + '-signed.pdf', pdf, key: base + ':' + p.email.toLowerCase(), next, ...(pick.cc && pick.cc.length ? { cc: pick.cc } : {}), folder, ...info };
+        try {
+          const j = await apiPost(body);
+          if (role.ask && !j.up) upOld = true;
+          group.copies.push({ ref: j.ref || '', name: p.name, email: p.email, to: next.map((x) => x.name), at: Date.now() });
+        } catch (e) {
+          if (/unknown action/i.test(String(e.message))) {
+            writeJSON('qs.inboxOld', Date.now());
+            throw new Error('your Gmail script needs one update to send PDFs to other signers. Settings → Gmail Inbox shows how');
+          }
+          failed.push({ ...p, error: e.message });
+        }
+      }
+      return failed;
+    };
+    let failed = await sendSome(people);
+    while (failed.length) {
+      busy('');
+      // Tried again with the same keys: one that went after all is answered, never sent twice.
+      const again = await bulkFailedSheet(failed, group.copies.length);
+      if (!again) break;
+      failed = await sendSome(failed);
+    }
+    if (group.copies.length) {
+      const rec = await getRecord().catch(() => null);
+      await saveNow({ completed: Date.now(), exported: Date.now(), bulk: [...((rec && rec.bulk) || []), group] });
+      if (inbox && !isHidden(inbox.id)) { writeJSON(HIDDEN_KEY, [...getHidden(), { id: inbox.id, at: Date.now() }].slice(-400)); inboxChanged(); }
+    }
+    busy('');
+    const n = group.copies.length;
+    if (!n) { toast('Nothing was sent. You can try again.', 7000); return; }
+    const after = pick.next.length ? ` then ${pick.next.map((x) => x.name).join(', ')}` : '';
+    toast(`Sent ${n} separate cop${n === 1 ? 'y' : 'ies'}${failed.length ? ` (${failed.length} not sent)` : ''}. Each person signs their own${after}; you get each finished copy by email. Out for signing on the home screen shows them.` +
+      (upOld ? ' Your Gmail script is older, so they will not be asked to attach files: paste the latest script (Settings → Gmail Inbox) for that.' : ''), upOld ? 14000 : 9000);
+    closeEditor();
+  }
+  function bulkFailedSheet(failed, sentCount) {
+    return new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet bulk-failed');
+      const cardEl = el('div', 'sheet-card');
+      const close = (v) => { wrap.remove(); resolve(v); };
+      cardEl.append(el('p', null, `${failed.length} could not be sent`));
+      cardEl.append(el('p', 'muted small route-note', `${sentCount} went. These did not (or the answer was lost): trying again never sends anyone a second request.`));
+      failed.slice(0, 25).forEach((f) => { const r = el('div', 'out-signer'); r.append(el('b', null, f.name), el('span', 'muted small', f.email), el('span', 'small err', f.error)); cardEl.append(r); });
+      const col = el('div', 'col');
+      col.append(btn('Try them again', () => close(true), 'primary big'), btn('Leave them', () => close(false), 'ghost'));
+      cardEl.append(col); wrap.append(cardEl);
+      document.body.append(wrap);
+    });
+  }
+
   // Who signs next (2026-12-26). Each person with fields here, in order, with an address; a
   // blank address skips them. Through Sign in with Google there is no script to carry the PDF
   // between signers yet, so that only sends it back as it is.
@@ -2056,6 +2152,8 @@
       const close = (v) => { wrap.remove(); resolve(v); };
       cardEl.append(el('p', null, 'Who signs next'));
       const inputs = [];
+      const bulk = { on: false, area: null, count: null };
+      let refresh = () => {};
       if (viaG) {
         cardEl.append(el('p', 'muted small route-note', `${others.map((x) => `${x.name} (${fieldsWord(x.count)})`).join(', ')} ${others.length === 1 ? 'has' : 'have'} fields here too. Sending to other signers needs the Gmail script for now, so their fields stay empty.`));
       } else {
@@ -2080,6 +2178,24 @@
           ask.className = 'route-ask'; ask.setAttribute('aria-label', 'What ' + x.name + ' should attach');
           const here = btn('They are here: sign in person on this phone', () => close({ inPerson: x }), 'ghost small route-inperson');
           row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code, ask, here);
+          // The first signer can be many people, each with their own copy (bulk send).
+          if (!inputs.length) {
+            const area = el('textarea', 'route-bulk');
+            area.rows = 5; area.placeholder = 'One person per line:\nJose Alvarez, jose@example.com, (973) 555-0123\nRasheed Brown <rasheed@example.com>';
+            area.setAttribute('aria-label', 'People who each get their own copy, one per line'); area.hidden = true;
+            const count = el('p', 'muted small route-bulk-count'); count.hidden = true;
+            const toggle = btn('Send separate copies to several people', () => {
+              bulk.on = !bulk.on;
+              [inp, tel, code, here].forEach((n) => { n.hidden = bulk.on; });
+              area.hidden = count.hidden = !bulk.on;
+              toggle.textContent = bulk.on ? 'Back to one person' : 'Send separate copies to several people';
+              if (bulk.on) area.focus();
+              refresh();
+            }, 'ghost small route-bulk-on');
+            area.oninput = () => refresh();
+            bulk.area = area; bulk.count = count;
+            row.insertBefore(count, ask); row.insertBefore(area, count); row.insertBefore(toggle, area);
+          }
           cardEl.append(row);
           inputs.push({ x, inp, tel, code, ask });
         });
@@ -2111,27 +2227,51 @@
       const okEmail = (v) => /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v.trim());
       const col = el('div', 'col');
       const send = btn('', () => {
-        const badTel = inputs.find(({ tel }) => tel && tel.value.trim() && !usMobile(tel.value));
+        const rows = bulk.on ? inputs.slice(1) : inputs;
+        const badTel = rows.find(({ tel }) => tel && tel.value.trim() && !usMobile(tel.value));
         if (badTel) { toast(`That is not a US mobile number: ${badTel.tel.value.trim()}`); return; }
-        const badCode = inputs.find(({ code }) => code && code.value.trim() && !/^[A-Za-z0-9-]{4,20}$/.test(code.value.trim()));
+        const badCode = rows.find(({ code }) => code && code.value.trim() && !/^[A-Za-z0-9-]{4,20}$/.test(code.value.trim()));
         if (badCode) { toast('An access code is 4 to 20 letters or numbers, no spaces.'); return; }
         const cc = (inputs.copies || []).filter((c) => c.em.value.trim()).map((c) => ({ name: c.nm.value.trim().slice(0, 80) || c.em.value.trim(), email: c.em.value.trim() }));
         const badCc = cc.find((c) => !okEmail(c.email));
         if (badCc) { toast(`That is not an email address: ${badCc.email}`); return; }
-        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel, code, ask }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '', ask: ask ? ask.value.trim().slice(0, 200) : '' }));
-        if (!next.length) return;
-        const bad = inputs.find(({ inp }) => inp.value.trim() && !okEmail(inp.value));
+        const next = rows.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel, code, ask }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '', ask: ask ? ask.value.trim().slice(0, 200) : '' }));
+        const bad = rows.find(({ inp }) => inp.value.trim() && !okEmail(inp.value));
         if (bad) { toast(`That is not an email address: ${bad.inp.value.trim()}`); return; }
+        let many = null;
+        if (bulk.on) {
+          const b = parseBulk(bulk.area.value);
+          if (b.bad.length) { toast(`Line ${b.bad[0].n} has no email address: "${b.bad[0].line}"`, 6000); return; }
+          if (!b.people.length) { toast('Add one person per line, each with an email address.'); return; }
+          if (b.people.length > BULK_MAX) { toast(`At most ${BULK_MAX} at a time (Gmail lets a script send about 100 emails a day).`, 7000); return; }
+          const first = inputs[0];
+          many = { role: { key: first.x.key, ask: first.ask ? first.ask.value.trim().slice(0, 200) : '' }, people: b.people };
+        } else if (!next.length) return;
         const remembered = readJSON('qs.signerEmails', {}) || {};
         const phones = readJSON('qs.signerPhones', {}) || {};
         next.forEach((x) => { remembered[x.key] = x.email; const a = x.email.toLowerCase(); if (x.phone) phones[a] = x.phone; else delete phones[a]; });
+        if (many) many.people.forEach((x) => { if (x.phone) phones[x.email.toLowerCase()] = x.phone; });
         writeJSON('qs.signerEmails', remembered);
         writeJSON('qs.signerPhones', phones);
         const byName = inputs.by.value.trim().slice(0, 80);
         writeJSON('qs.myName', byName);
-        close({ next, by: byName, cc });
+        close({ next, by: byName, cc, ...(many ? { bulk: many } : {}) });
       }, 'primary big');
-      const refresh = () => {
+      refresh = () => {
+        if (bulk.on) {
+          const b = parseBulk(bulk.area.value), n = b.people.length;
+          const said = [];
+          if (n) said.push(`${n} ${n === 1 ? 'person' : 'people'}, each gets their own copy to sign` + (b.dupes ? ` (${b.dupes} repeated address${b.dupes === 1 ? '' : 'es'} left out)` : ''));
+          else said.push(`Up to ${BULK_MAX} people. Each gets their own copy; nobody sees the others`);
+          if (b.bad.length) said.push(`Line ${b.bad[0].n} has no email address`);
+          if (n > BULK_MAX) said.push(`At most ${BULK_MAX} at a time`);
+          if (n && inputs.length > 1) said.push(`Then ${inputs.slice(1).map((y) => y.x.name).join(', ')} sign${inputs.length === 2 ? 's' : ''} each copy`);
+          if (n && sender) said.push(`Each finished copy comes to you and that person by email, not as a reply on ${sender}'s email`);
+          bulk.count.textContent = said.join('. ') + '.';
+          send.disabled = !n || n > BULK_MAX || b.bad.length > 0;
+          send.textContent = n ? `Send ${n} separate cop${n === 1 ? 'y' : 'ies'}` : 'Add people, one per line';
+          return;
+        }
         const first = inputs.find(({ inp }) => okEmail(inp.value));
         send.disabled = !first;
         send.textContent = first ? `Send to ${first.x.name}` : 'Add an email address';
@@ -2532,39 +2672,109 @@
   // Out for signing (2026-12-26): where each document you sent on stands, asked of your Gmail
   // script (status), with Remind and Cancel. A finished one stays a week, then leaves the list.
   let outCache = { at: 0, docs: {} };
+  const visibleGroups = (d) => (d.bulk || []).map((g, i) => ({ g, i })).filter(({ g }) => !g.hide && g.copies.some((c) => c.ref && !c.hide));
+  const staleDone = (s) => s && s.status !== 'out' && Date.now() - (s.last || 0) > 7 * 86400000;
   async function refreshOut(live) {
     const wrap = $('outWrap'), list = $('outList');
-    const docs = (live || []).filter((d) => d.routed && d.routed.ref && !d.routed.hide);
+    const docs = (live || []).filter((d) => (d.routed && d.routed.ref && !d.routed.hide) || visibleGroups(d).length);
     if (!docs.length || !canRoute()) { wrap.hidden = true; return; }
     if (Date.now() - outCache.at > 60000) {
+      // Bulk copies too: asked 50 at a time (what the script answers in one go).
+      const refs = docs.flatMap((d) => [...(d.routed && d.routed.ref && !d.routed.hide ? [d.routed.ref] : []),
+        ...visibleGroups(d).flatMap(({ g }) => g.copies.filter((c) => c.ref && !c.hide).map((c) => c.ref))]);
       try {
-        const j = await apiPost({ action: 'status', refs: docs.map((d) => d.routed.ref) });
-        outCache = { at: Date.now(), docs: Object.fromEntries((j.docs || []).map((x) => [x.ref, x])) };
+        const got = {};
+        for (let i = 0; i < refs.length; i += 50) {
+          const j = await apiPost({ action: 'status', refs: refs.slice(i, i + 50) });
+          (j.docs || []).forEach((x) => { got[x.ref] = x; });
+        }
+        outCache = { at: Date.now(), docs: got };
       } catch (e) { outCache = { at: Date.now(), docs: {}, error: e.message }; }
     }
-    const shown = docs.filter((d) => {
-      const s = outCache.docs[d.routed.ref];
-      return !(s && s.status !== 'out' && Date.now() - (s.last || 0) > 7 * 86400000);
+    const rows = [];
+    docs.forEach((d) => {
+      if (d.routed && d.routed.ref && !d.routed.hide) {
+        const s = outCache.docs[d.routed.ref];
+        if (!staleDone(s)) rows.push({ at: d.routed.at || 0, d, s });
+      }
+      visibleGroups(d).forEach(({ g, i }) => {
+        const copies = g.copies.filter((c) => c.ref && !c.hide);
+        if (copies.every((c) => staleDone(outCache.docs[c.ref]))) return;
+        rows.push({ at: g.at || 0, d, g, gi: i });
+      });
     });
+    rows.sort((a, b) => b.at - a.at);
     list.innerHTML = '';
-    wrap.hidden = !shown.length;
-    for (const d of shown.slice(0, 8)) {
-      const s = outCache.docs[d.routed.ref];
+    wrap.hidden = !rows.length;
+    for (const x of rows.slice(0, 8)) {
       const row = el('div', 'drow');
       const main = el('button', 'row-main');
       const text = el('span', 'row-text');
       const meta = el('small');
-      const [label, cls] = outLabel(s, d);
-      meta.append(el('span', 'pill ' + cls, label));
-      text.append(el('b', null, d.routed.title || d.name), meta);
+      if (x.g) {
+        const [label, cls] = groupLabel(x.g);
+        meta.append(el('span', 'pill ' + cls, label));
+        text.append(el('b', null, `${x.g.title || x.d.name} · ${x.g.copies.filter((c) => c.ref && !c.hide).length} separate copies`), meta);
+        main.onclick = () => openBulkGroup(x.d, x.gi);
+        main.dataset.bulk = '1';
+      } else {
+        const [label, cls] = outLabel(x.s, x.d.routed);
+        meta.append(el('span', 'pill ' + cls, label));
+        text.append(el('b', null, x.d.routed.title || x.d.name), meta);
+        main.onclick = () => openOutDoc(x.d, x.s);
+      }
       main.append(icon('mail', 'row-ic'), text);
-      main.onclick = () => openOutDoc(d, s);
       row.append(main);
       list.append(row);
     }
   }
-  function outLabel(s, d) {
-    if (!s) return [outCache.error && /unknown action/i.test(outCache.error) ? 'Sent (update your script for its status)' : `Sent to ${(d.routed.to || [])[0] || 'the next signer'}`, 'gray'];
+  // A group's line: how many signed, how many are still out, any declined.
+  function groupLabel(g) {
+    const ss = g.copies.filter((c) => c.ref && !c.hide).map((c) => outCache.docs[c.ref]);
+    if (!ss.some(Boolean)) return [outCache.error && /unknown action/i.test(outCache.error) ? 'Sent (update your script for its status)' : `Sent to ${ss.length}`, 'gray'];
+    const done = ss.filter((s) => s && s.status === 'done').length, no = ss.filter((s) => s && s.status === 'declined').length;
+    const out = ss.filter((s) => s && s.status === 'out').length;
+    return [`${done} of ${ss.length} signed${out ? ` · ${out} waiting` : ''}${no ? ` · ${no} declined` : ''}`, done === ss.length ? 'green' : no ? 'orange' : 'blue'];
+  }
+  function openBulkGroup(d, gi) {
+    const g = d.bulk[gi];
+    const wrap = el('div', 'sheet route-sheet out-sheet bulk-sheet');
+    const cardEl = el('div', 'sheet-card');
+    const close = () => wrap.remove();
+    const copies = g.copies.filter((c) => c.ref && !c.hide);
+    cardEl.append(el('p', null, `${g.title || d.name}`));
+    cardEl.append(el('p', 'muted small route-note', `${copies.length} separate copies, sent ${utc(g.at)}. Each person signs their own; tap one for its record.`));
+    copies.forEach((c) => {
+      const s = outCache.docs[c.ref];
+      const [label, cls] = outLabel(s, { to: c.to });
+      const r = el('button', 'bulk-copy');
+      r.type = 'button';
+      r.append(el('b', null, c.name), el('span', 'muted small', c.email), el('span', 'pill ' + cls, label));
+      r.onclick = () => { close(); openOutDoc(d, s, { ref: c.ref, title: `${g.title || d.name} · ${c.name}`, to: c.to },
+        async () => { const l = (await DB.get(d.id)).bulk; l[gi].copies = l[gi].copies.map((y) => (y.ref === c.ref ? { ...y, hide: true } : y)); await QS.patchDoc(d.id, { bulk: l }); }); };
+      cardEl.append(r);
+    });
+    const col = el('div', 'col');
+    const waiting = copies.filter((c) => (outCache.docs[c.ref] || {}).status === 'out');
+    if (waiting.length) col.append(btn(`Remind the ${waiting.length} not signed yet`, async () => {
+      let ok = 0; const why = new Set();
+      for (const c of waiting) {
+        busy(`Reminding ${ok + 1} of ${waiting.length}…`);
+        try { await apiPost({ action: 'remind', ref: c.ref }); ok++; } catch (e) { why.add(e.message); }
+      }
+      busy('');
+      toast(`Reminded ${ok} of ${waiting.length}` + (why.size ? `. Not sent: ${[...why].join('; ')}` : ''), 8000);
+      outCache.at = 0; close(); refreshHome();
+    }, 'primary big'));
+    col.append(btn('Open my copy', () => { close(); resumeDoc(d.id); }, 'big'));
+    col.append(btn('Remove this group from the list', async () => { const l = (await DB.get(d.id)).bulk; l[gi] = { ...l[gi], hide: true }; await QS.patchDoc(d.id, { bulk: l }); close(); refreshHome(); }, 'ghost'));
+    col.append(btn('Close', close, 'ghost'));
+    cardEl.append(col); wrap.append(cardEl);
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    document.body.append(wrap);
+  }
+  function outLabel(s, r) {
+    if (!s) return [outCache.error && /unknown action/i.test(outCache.error) ? 'Sent (update your script for its status)' : `Sent to ${((r && r.to) || [])[0] || 'the next signer'}`, 'gray'];
     if (s.status === 'done') return ['Signed by everyone', 'green'];
     if (s.status === 'declined') { const x = s.signers.find((y) => y.state === 'declined'); return [`Declined by ${x ? x.name : 'a signer'}`, 'orange']; }
     if (s.status === 'void') return ['Cancelled', 'gray'];
@@ -2573,12 +2783,13 @@
     const cur = s.signers[s.step - 1] || {};
     return [`Waiting for ${cur.name}${s.of > 1 ? ` (${s.step} of ${s.of})` : ''}${cur.state === 'opened' ? ' · opened' : ''}`, 'blue'];
   }
-  function openOutDoc(d, s) {
+  // r: which request (the document's own, or one copy of a bulk send); hide removes it from the list.
+  function openOutDoc(d, s, r = d.routed, hide = () => QS.patchDoc(d.id, { routed: { ...d.routed, hide: true } })) {
     const wrap = el('div', 'sheet route-sheet out-sheet');
     const cardEl = el('div', 'sheet-card');
     const close = () => wrap.remove();
-    cardEl.append(el('p', null, d.routed.title || d.name));
-    if (!s) cardEl.append(el('p', 'muted small route-note', outLabel(s, d)[0]));
+    cardEl.append(el('p', null, r.title || d.name));
+    if (!s) cardEl.append(el('p', 'muted small route-note', outLabel(s, r)[0]));
     else {
       s.signers.forEach((x, i) => {
         const r = el('div', 'out-signer');
@@ -2597,17 +2808,17 @@
     const col = el('div', 'col');
     if (s && s.status === 'out') {
       col.append(btn('Remind now', async () => {
-        try { const j = await apiPost({ action: 'remind', ref: d.routed.ref }); toast(`Reminder sent to ${j.name}`); outCache.at = 0; close(); refreshHome(); }
+        try { const j = await apiPost({ action: 'remind', ref: r.ref }); toast(`Reminder sent to ${j.name}`); outCache.at = 0; close(); refreshHome(); }
         catch (e) { toast('Could not remind: ' + e.message, 6000); }
       }, 'primary big'));
       col.append(btn('Cancel this request', async () => {
-        if (!confirm(`Cancel the request to sign ${d.routed.title || d.name}? The link stops working and the person it is waiting on is told.`)) return;
-        try { await apiPost({ action: 'void', ref: d.routed.ref }); toast('Cancelled'); outCache.at = 0; close(); refreshHome(); }
+        if (!confirm(`Cancel the request to sign ${r.title || d.name}? The link stops working and the person it is waiting on is told.`)) return;
+        try { await apiPost({ action: 'void', ref: r.ref }); toast('Cancelled'); outCache.at = 0; close(); refreshHome(); }
         catch (e) { toast('Could not cancel: ' + e.message, 6000); }
       }, 'big'));
     }
     col.append(btn('Open my copy', () => { close(); resumeDoc(d.id); }, 'big'));
-    col.append(btn('Remove from this list', async () => { await QS.patchDoc(d.id, { routed: { ...d.routed, hide: true } }); close(); refreshHome(); }, 'ghost'));
+    col.append(btn('Remove from this list', async () => { await hide(); close(); refreshHome(); }, 'ghost'));
     col.append(btn('Close', close, 'ghost'));
     cardEl.append(col); wrap.append(cardEl);
     wrap.onclick = (e) => { if (e.target === wrap) close(); };

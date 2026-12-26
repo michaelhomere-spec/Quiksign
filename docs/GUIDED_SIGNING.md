@@ -390,6 +390,30 @@ document says so in the reply. **Cancel** takes off what they put on. Script
   attached what.
 - Script `v: 10`.
 
+### Bulk send (one PDF, a separate copy for each person)
+
+- On "Who signs next", under the first signer, **Send separate copies to several
+  people** turns their place into a list: one person per line, for example
+  `Jose Alvarez, jose@example.com, (973) 555-0123` or
+  `Rasheed Brown <rasheed@example.com>`. A mobile number after the address
+  gets the link by text too. A repeated address is left out; a line with no
+  address is named and Send waits.
+- Each person gets their own request and their own link: nobody sees the
+  others. Anyone after them (you, countersigning) signs each copy. Copies and
+  "Ask them to attach" apply to every copy; an access code is per person, so
+  it is not offered here.
+- At most 25 at a time: a Gmail script can send about 100 emails a day, and
+  each copy sends one now and more when it is finished.
+- Each finished copy goes to you and that person by email. From the Inbox,
+  the copies are not replies on that email (it would get one reply per
+  person), and the email leaves Waiting for you on this phone.
+- A copy that does not go is named, with **Try them again**. Each person's
+  request has its own key, so trying again never sends anyone a second one.
+- **Out for signing** shows the group as one row ("2 of 25 signed · 23
+  waiting"). Tap it for each person, **Remind the ones not signed yet**, or one
+  person's record (Remind, Cancel).
+- No script update needed: it uses the same sending as one signer.
+
 ### Tamper seal (free, self-made certificate)
 
 When everyone has signed, the finished PDF is sealed: a digital signature over
