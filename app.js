@@ -27,6 +27,7 @@
   let penColor = '#000000', penWidth = 2.5;
   let docInbox = null;      // { id, subject, from } when the open document came from the Inbox
   let docSign = null;       // { dep, key, who, name, by, title, step, of } when opened from a signing link
+  let docSigners = [];      // [{ key, name, email }] the signers set on this document in the app, in order
   // Watermark and page numbers: settings on the document, drawn only when exporting, so
   // they can be changed or removed any time. { wm: {text,color,opacity,size,diagonal}, pn: {pos,fmt,start} }
   let settings = { wm: null, pn: null };
@@ -152,7 +153,7 @@
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir, field: it.field });
+  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir, field: it.field, who: it.who });
   let saveTimer = null;
   const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
   async function saveNow(extra) {
@@ -596,8 +597,8 @@
       settings = { wm: (saved && saved.wm) || null, pn: (saved && saved.pn) || null };
       docInbox = saved ? (saved.inbox || null) : inboxMeta;
       docSign = saved ? (saved.sign || null) : signMeta;
-      $('edComplete').hidden = !(docInbox || docSign); $('edSpacer').hidden = !!(docInbox || docSign);
-      $('edComplete').textContent = docSign ? '✓ Finish' : '✓ Complete';
+      docSigners = (saved && Array.isArray(saved.signers)) ? saved.signers : [];
+      refreshCompleteBtn();
       exitDraw();
       $('docName').textContent = fileName;
       const container = $('pages'); container.innerHTML = '';
@@ -643,6 +644,7 @@
         } catch (e) { console.error(e); toast('Auto-save unavailable on this device'); }
       }
       await setupGuide();
+      refreshCompleteBtn();
     } catch (err) {
       console.error(err);
       toast('Could not open this PDF'); show('home');
@@ -881,25 +883,51 @@
   const listedSigners = () => (docSign ? (docSign.signers || []) : parseSigners(docInbox && docInbox.note));
   function signerNames() {
     const out = {};
-    listedSigners().forEach((x) => { if (!out[x.key]) out[x.key] = x.name; });
+    [...docSigners, ...listedSigners()].forEach((x) => { if (!out[x.key]) out[x.key] = x.name; });
     return out;
+  }
+  const SLOT_WORDS = { sig: 'Sign', init: 'Initial', date: 'Date' };
+  const slotName = (who) => { const n = signerNames()[who]; return n ? n.split(' ')[0] : capWord(who); };
+  // A signer added in the app gets a field prefix from their first name, never one that reads
+  // as your own field (sig_..., date_...) and never one already used.
+  function signerKey(name, taken) {
+    let k = String(name || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'signer';
+    if (OWN_RE.test(k + '_sig_1')) k = 'p' + k;
+    let out = k, i = 2;
+    while (taken.has(out)) out = k + i++;
+    return out;
+  }
+  const canRoute = () => { const c = getInbox(); return !!(c && !viaGmail(c)); };
+  // Complete (an Inbox document), Finish (a signing link), or Send (any other PDF with signers).
+  const sendable = () => !docInbox && !docSign && canRoute() && signersToAsk().length > 0;
+  function refreshCompleteBtn() {
+    const on = !!(docInbox || docSign || sendable());
+    $('edComplete').hidden = !on; $('edSpacer').hidden = on;
+    $('edComplete').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : '✉ Send';
   }
   // The people with fields of their own here, in the order the email lists them (then the
   // order their fields appear), each with an address if one is known.
   function signersToAsk() {
     const counts = new Map();
-    otherFields.forEach((f) => counts.set(f.who, (counts.get(f.who) || 0) + 1));
-    const listed = listedSigners(), seen = new Set(), out = [];
+    const bump = (who) => counts.set(who, (counts.get(who) || 0) + 1);
+    otherFields.forEach((f) => bump(f.who));
+    items.forEach((it) => { if (it.type === 'slot') bump(it.who); });
+    const listed = listedSigners(), byKey = new Map(listed.map((x) => [x.key, x]));
     const remembered = readJSON('qs.signerEmails', {}) || {};
-    const add = (who, name, email) => {
-      if (seen.has(who) || !counts.has(who)) return;
+    const seen = new Set(), out = [];
+    // set: someone added in the app, who signs even with no spot marked for them.
+    const add = (who, name, email, set) => {
+      if (seen.has(who) || (!set && !counts.has(who))) return;
       seen.add(who);
-      out.push({ key: who, name: name || capWord(who), email: email || remembered[who] || '', count: counts.get(who) });
+      const l = byKey.get(who) || {};
+      out.push({ key: who, name: name || l.name || capWord(who), email: email || l.email || remembered[who] || '', count: counts.get(who) || 0, set: !!set });
     };
-    listed.forEach((x) => add(x.key, x.name, x.email));
-    [...counts.keys()].forEach((who) => add(who, '', ''));
+    docSigners.forEach((x) => add(x.key, x.name, x.email, true));
+    listed.forEach((x) => add(x.key, x.name, x.email, false));
+    [...counts.keys()].forEach((who) => add(who, '', '', false));
     return out;
   }
+
 
   // Someone else's field: a quiet outline with their name, never filled from this phone.
   function drawOtherFields() {
@@ -970,7 +998,7 @@
     $('guideFinish').hidden = !(allDone || guide.cur < 0);
     if (allDone) {
       $('guideStep').textContent = `All ${total} field${total === 1 ? '' : 's'} done`;
-      $('guideHint').textContent = docSign ? 'Tap Finish to send it back.' : docInbox ? (otherFields.length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : 'Tap Save to make the signed PDF.';
+      $('guideHint').textContent = docSign ? 'Tap Finish to send it back.' : docInbox ? (signersToAsk().length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : sendable() ? 'Tap Send to send it to the signers.' : 'Tap Save to make the signed PDF.';
     } else if (guide.cur < 0) {
       const skipped = guide.fields.filter((x) => x.skipped && !fieldDone(x)).length;
       $('guideStep').textContent = `${done} of ${total} done`;
@@ -981,7 +1009,7 @@
       $('guideHint').textContent = f.kind === 'date' ? `Fills today's date (${today()}).` : 'Tap the yellow box or the button.';
       $('guideFill').textContent = f.kind === 'sig' ? '✍️ Sign here' : f.kind === 'init' ? '✍️ Initial here' : '📅 Add date';
     }
-    $('guideFinish').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : '⬇ Save PDF';
+    $('guideFinish').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
   }
 
   // Shown while not guiding and fields are left: one tap goes back to the next one.
@@ -1055,7 +1083,7 @@
     guide.active = true;
     goField(nextOpen(guide.cur < 0 ? -1 : guide.cur - 1));
   };
-  $('guideFinish').onclick = () => { endGuide(false); ((docInbox || docSign) ? $('edComplete') : $('expPdf')).click(); };
+  $('guideFinish').onclick = () => { endGuide(false); ((docInbox || docSign || sendable()) ? $('edComplete') : $('expPdf')).click(); };
   // The fields the signed copy can drop: every widget of that field name is filled.
   function filledFieldNames() {
     if (!guide) return new Set();
@@ -1155,8 +1183,9 @@
 
   function addItem(props, isNew = true) {
     const it = { ...props, id: nextId++ };
-    const node = el('div', 'item ' + it.type + (it.kind ? ' ' + it.kind : ''));
+    const node = el('div', 'item ' + it.type + (it.kind && it.type !== 'slot' ? ' ' + it.kind : ''));
     if (it.type === 'sig') { const im = el('img'); im.src = it.src; im.alt = ''; node.append(im); }
+    else if (it.type === 'slot') node.append(el('span', 'slot-tag'));
     else if (it.type === 'box') {
       node.append(el('div', 'box-in'));
       if (it.kind === 'arrow') { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'arrow-svg'); node.append(s); }
@@ -1180,6 +1209,10 @@
     const s = it.el.style, pg = pages[it.page];
     s.left = it.x * 100 + '%'; s.top = it.y * 100 + '%';
     if (it.type === 'sig') { s.width = it.w * 100 + '%'; s.height = it.h * 100 + '%'; }
+    else if (it.type === 'slot') {
+      s.width = it.w * 100 + '%'; s.height = it.h * 100 + '%';
+      it.el.querySelector('.slot-tag').textContent = `${slotName(it.who)} · ${SLOT_WORDS[it.kind] || 'Sign'}`;
+    }
     else if (it.type === 'box') {
       s.width = it.w * 100 + '%'; s.height = it.h * 100 + '%';
       const k = pg.el.clientWidth / pg.w; // CSS px per PDF point
@@ -1204,6 +1237,7 @@
   }
 
   function editItem(it) {
+    if (it.type === 'slot') { toast(`${slotName(it.who)} signs here. Drag it to move it, ⤡ to resize, × to remove it.`, 4000); return; }
     if (it.type === 'text') editText(it);
     else if (it.type === 'box' || it.type === 'stamp') openItemOptions(it);
     else openPicker(it);
@@ -1270,7 +1304,7 @@
       rs.setPointerCapture(e.pointerId);
       const move = (ev) => {
         const dx = ev.clientX - sx;
-        if (it.type === 'box') {
+        if (it.type === 'box' || it.type === 'slot') {
           it.w = clamp(ow + dx / r.width, 0.02, 1 - it.x);
           it.h = clamp(oh + (ev.clientY - sy) / r.height, 0.008, 1 - it.y);
         } else if (it.type === 'sig') {
@@ -1352,7 +1386,7 @@
   function geom(it) {
     const pg = pages[it.page];
     const L = it.x * pg.w, T = it.y * pg.h;
-    if (it.type === 'sig' || it.type === 'box') return { L, T, W: it.w * pg.w, H: it.h * pg.h };
+    if (it.type === 'sig' || it.type === 'box' || it.type === 'slot') return { L, T, W: it.w * pg.w, H: it.h * pg.h };
     return { L, T, size: it.fs * pg.w, lines: it.text.split('\n') };
   }
   // Stamp box in displayed page points, given the width of its words at that size.
@@ -1365,7 +1399,7 @@
     await saveNow();
     exitDraw();
     endGuide(true);
-    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null;
+    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null; docSigners = [];
     settings = { wm: null, pn: null };
     $('pages').innerHTML = '';
     show('home');
@@ -1508,6 +1542,30 @@
           const [h1, h2] = arrowHead(x1, y1, x2, y2, sw);
           const line = (a, b) => page.drawLine({ start: toPdf(a[0], a[1], box, rot), end: toPdf(b[0], b[1], box, rot), thickness: sw, color: col, lineCap: PDFLib.LineCapStyle.Round });
           line([x1, y1], [x2, y2]); line(h1, [x2, y2]); line(h2, [x2, y2]);
+        }
+      }
+    }
+    // Spots marked for other signers become their fields (remi_sig_1 ...) in the copy that is
+    // sent on, so their link guides them there. Not drawn; left out of other exports.
+    if (opts.slots) {
+      const slots = items.filter((it) => it.type === 'slot' && want(it.page));
+      if (slots.length) {
+        const form = doc.getForm();
+        const used = new Set(form.getFields().map((f) => f.getName()));
+        const count = {};
+        for (const it of slots) {
+          const page = docPages[it.page];
+          const rot = ((page.getRotation().angle % 360) + 360) % 360;
+          const box = page.getCropBox(), g = geom(it);
+          const a = toPdf(g.L, g.T, box, rot), b = toPdf(g.L + g.W, g.T + g.H, box, rot);
+          const base = `${it.who}_${it.kind}`;
+          let name;
+          do { count[base] = (count[base] || 0) + 1; name = `${base}_${count[base]}`; } while (used.has(name));
+          used.add(name);
+          const f = form.createTextField(name);
+          f.addToPage(page, { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y), borderWidth: 1, borderColor: rgb(0.6, 0.6, 0.6) });
+          // No white fill over what is printed under the spot.
+          for (const w of f.acroField.getWidgets()) { const mk = w.getAppearanceCharacteristics(); if (mk) mk.dict.delete(PDFLib.PDFName.of('BG')); }
         }
       }
     }
@@ -1745,7 +1803,7 @@
     // Taken before anything waits: a second tap that lands while the first is still
     // reading the record or asking must not start a second send (2026-12-26: one reply
     // went out twice).
-    if (!pdfBytes || !(docInbox || docSign) || completing) return;
+    if (!pdfBytes || !(docInbox || docSign || sendable()) || completing) return;
     completing = true; $('edComplete').disabled = true;
     let out = null, to = docInbox ? docInbox.from : '';
     try {
@@ -1756,18 +1814,21 @@
       if (sentAt && !confirm(`You already sent this back on ${when(sentAt)}. Send it again?`)) return;
       if (!items.length && !inks.length && !confirm('Nothing has been added yet. Send it back anyway?')) return;
       // Other people have fields here: ask who signs next (or send it back as it is).
+      const inbox = docInbox; // null for a PDF from anywhere else (shared, scanned, opened)
       const others = signersToAsk();
+      if (!inbox && !others.length) return;
       let route = null;
       if (others.length) {
-        const pick = await chooseNextSigner(others, shortFrom(docInbox.from));
+        const pick = await chooseNextSigner(others, inbox ? shortFrom(inbox.from) : null);
         if (!pick) return;
         route = pick.next.length ? pick : null;
-      } else if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(docInbox.from)}?`)) return;
-      const inbox = docInbox, key = (docId || inbox.id) + (route ? ':route' : '') + (sentAt ? '#r' + Date.now() : '');
+        if (!route && !inbox) return;
+      } else if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(inbox.from)}?`)) return;
+      const key = (docId || (inbox && inbox.id) || 'doc') + (route ? ':route' : '') + (sentAt ? '#r' + Date.now() : '');
       busy(route ? `Sending to ${route.next[0].name}…` : 'Sending back…');
-      out = await buildPdf();
+      out = await buildPdf(route ? { slots: true } : {});
       const body = route
-        ? { action: 'route', id: inbox.id, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })) }
+        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key };
       try {
         const j = await apiPost(body);
@@ -1778,7 +1839,9 @@
           writeJSON('qs.inboxOld', Date.now());
           throw new Error('your Gmail script needs one update to send PDFs to other signers. Settings → Gmail Inbox shows how');
         }
-        // Did it go anyway? A completed email is no longer listed.
+        // Did it go anyway? A completed email is no longer listed. (A PDF from anywhere else
+        // has no email to look for.)
+        if (!inbox) throw Object.assign(e, { unsure: true });
         let gone = false, known = false;
         try { const { items: now } = await api('list'); known = true; gone = !now.some((x) => x.id === inbox.id); } catch (e2) { /* still unknown */ }
         if (!gone) throw Object.assign(e, { unsure: !known });
@@ -1786,7 +1849,7 @@
       if (route) {
         await saveNow({ completed: Date.now(), exported: Date.now(), routed: { to: route.next.map((x) => x.name), at: Date.now() } });
         const rest = route.next.length > 1 ? ` then ${route.next.slice(1).map((x) => x.name).join(', ')}` : '';
-        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, the signed copy goes back to ${shortFrom(inbox.from)} on the same email.`, 8000);
+        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.'), 8000);
         closeEditor();
         return;
       }
@@ -1817,13 +1880,14 @@
       if (viaG) {
         cardEl.append(el('p', 'muted small route-note', `${others.map((x) => `${x.name} (${fieldsWord(x.count)})`).join(', ')} ${others.length === 1 ? 'has' : 'have'} fields here too. Sending to other signers needs the Gmail script for now, so their fields stay empty.`));
       } else {
-        cardEl.append(el('p', 'muted small route-note', `Your part is done. Quick Sign emails each person a link in turn. They sign on their phone or computer, no account needed, and the last one's signed copy goes back to ${sender} on the same email.`));
+        cardEl.append(el('p', 'muted small route-note', `Your part is done. Quick Sign emails each person a link in turn. They sign on their phone or computer, no account needed. ` +
+          (sender ? `The finished copy goes back to ${sender} on the same email, and each signer gets one.` : 'When everyone has signed, you and each signer get the finished copy.')));
         others.forEach((x) => {
           const row = el('label', 'route-row');
           const inp = el('input');
           inp.type = 'email'; inp.placeholder = 'Email address'; inp.value = x.email; inp.autocomplete = 'off';
           inp.setAttribute('aria-label', 'Email for ' + x.name);
-          row.append(el('span', 'route-who', `${x.name} · ${fieldsWord(x.count)}`), inp);
+          row.append(el('span', 'route-who', `${x.name} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp);
           cardEl.append(row);
           inputs.push({ x, inp });
         });
@@ -1855,7 +1919,8 @@
       };
       inputs.forEach(({ inp }) => { inp.oninput = refresh; });
       if (!viaG) { refresh(); col.append(send); }
-      col.append(btn(`Send back to ${sender} now`, () => close({ next: [] }), viaG ? 'primary big' : 'big'));
+      if (sender) col.append(btn(`Send back to ${sender} now`, () => close({ next: [] }), viaG ? 'primary big' : 'big'));
+      if (!viaG) col.append(btn('Change the order or add signers', () => { close(null); openSigners(); }, 'ghost'));
       col.append(btn('Cancel', () => close(null), 'ghost'));
       cardEl.append(col);
       wrap.append(cardEl);
@@ -1863,6 +1928,93 @@
       document.body.append(wrap);
     });
   }
+
+  // Signers, in order (2026-12-26, his ask: "add first signer, second signer, third signer,
+  // fourth signer etc", for PDFs from anywhere, not only ones prepared with field names).
+  // Everyone after you, in order, each with an email; each can have spots marked on the
+  // pages (Sign, Initial, Date), which become their fields in the copy sent to them. People
+  // named in the PDF's own fields (remi_sig_1) or the email's Signers line are listed too.
+  function openSigners() {
+    if (!pages.length) return;
+    if (docSign) { toast(`Only ${docSign.by} can change who signs this.`); return; }
+    const wrap = el('div', 'sheet route-sheet signers-sheet');
+    const cardEl = el('div', 'sheet-card');
+    wrap.append(cardEl);
+    const save = () => { saveNow({ signers: docSigners }); refreshCompleteBtn(); };
+    // The list as shown, written back in full so its order is the order.
+    const take = () => signersToAsk().map(({ key, name, email }) => ({ key, name, email }));
+    const close = () => { wrap.remove(); save(); refreshGuide(); };
+    const render = () => {
+      cardEl.innerHTML = '';
+      const list = signersToAsk();
+      cardEl.append(el('p', null, 'Signers, in order'));
+      cardEl.append(el('p', 'muted small route-note', 'You sign your own spots first. Then Quick Sign emails this PDF to each person below, in this order. They sign from a link on their phone or computer, no account needed. ' +
+        (docInbox ? 'The finished copy goes back on the email it came in on, and each signer gets one.' : 'When everyone has signed, you and each signer get the finished copy.')));
+      if (!canRoute()) cardEl.append(el('p', 'small route-note set-text err', viaGmail(getInbox())
+        ? 'Sending to other signers needs the Gmail script for now (you are connected with Sign in with Google). You can still mark their spots.'
+        : 'To send it to them, connect your Gmail Inbox first (Settings → Gmail Inbox, the Gmail script). You can mark their spots now.'));
+      if (!list.length) cardEl.append(el('p', 'muted small route-note', 'No one yet. Add the first person below.'));
+      list.forEach((x, i) => {
+        const c = el('div', 'signer-card');
+        const head = el('div', 'signer-head');
+        head.append(el('span', 'signer-name', `${i + 1}. ${x.name}`));
+        const acts = el('span', 'signer-acts');
+        const move = (d) => { const l = take(); const [m] = l.splice(i, 1); l.splice(i + d, 0, m); docSigners = l; save(); render(); };
+        const up = btn('↑', () => move(-1), 'small'); up.disabled = i === 0; up.setAttribute('aria-label', `Move ${x.name} up`);
+        const dn = btn('↓', () => move(1), 'small'); dn.disabled = i === list.length - 1; dn.setAttribute('aria-label', `Move ${x.name} down`);
+        const rm = btn('✕', () => {
+          if (otherFields.some((f) => f.who === x.key)) { toast(`${x.name} has places to sign in this PDF itself. To skip them, leave their email blank when you send.`, 6000); return; }
+          const spots = items.filter((it) => it.type === 'slot' && it.who === x.key);
+          if (spots.length && !confirm(`Remove ${x.name} and the ${spots.length} spot${spots.length === 1 ? '' : 's'} marked for them?`)) return;
+          spots.forEach(removeItem);
+          docSigners = take().filter((y) => y.key !== x.key); save(); render();
+        }, 'small'); rm.setAttribute('aria-label', `Remove ${x.name}`);
+        acts.append(up, dn, rm);
+        head.append(acts);
+        const em = el('input'); em.type = 'email'; em.placeholder = 'Email address'; em.value = x.email; em.autocomplete = 'off';
+        em.setAttribute('aria-label', 'Email for ' + x.name);
+        em.onchange = () => { docSigners = take().map((y) => (y.key === x.key ? { ...y, email: em.value.trim() } : y)); save(); };
+        const spots = el('div', 'signer-spots');
+        spots.append(el('span', 'muted small', x.count ? `${x.count} spot${x.count === 1 ? '' : 's'} · add:` : 'Mark where they sign:'));
+        [['sig', 'Sign'], ['init', 'Initial'], ['date', 'Date']].forEach(([k, w]) => spots.append(btn(w, () => {
+          docSigners = take().map((y) => (y.key === x.key ? { ...y, email: em.value.trim() } : y));
+          wrap.remove(); save(); placeSlot(x.key, k);
+        }, 'small')));
+        c.append(head, em, spots);
+        cardEl.append(c);
+      });
+      // Add someone.
+      const addBox = el('div', 'signer-add');
+      addBox.append(el('span', 'route-who', list.length ? `Add signer ${list.length + 1}` : 'Add the first signer'));
+      const nm = el('input'); nm.placeholder = 'Name'; nm.autocomplete = 'off'; nm.setAttribute('aria-label', 'Name of the new signer');
+      const ne = el('input'); ne.type = 'email'; ne.placeholder = 'Email address'; ne.autocomplete = 'off'; ne.setAttribute('aria-label', 'Email of the new signer');
+      const addBtn = btn('Add signer', () => {
+        const name = nm.value.trim().replace(/[<>"\r\n]/g, ' ').slice(0, 80), email = ne.value.trim();
+        if (!name) { toast('Type their name'); nm.focus(); return; }
+        if (email && !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) { toast('That is not an email address'); ne.focus(); return; }
+        const l = take();
+        const keys = new Set([...l.map((y) => y.key), ...otherFields.map((f) => f.who)]);
+        l.push({ key: signerKey(name, keys), name, email });
+        docSigners = l; save(); render();
+      }, 'wide');
+      addBox.append(nm, ne, addBtn);
+      cardEl.append(addBox);
+      cardEl.append(btn('Done', close, 'primary big wide'));
+    };
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    render();
+    document.body.append(wrap);
+  }
+  // A spot for one signer, in the middle of the page on screen, to drag where they sign.
+  function placeSlot(who, kind) {
+    const pi = visiblePageIndex(), pg = pages[pi];
+    const [wp, hp] = { sig: [200, 28], init: [60, 22], date: [110, 20] }[kind];
+    const w = Math.min(0.9, wp / pg.w), h = Math.min(0.2, hp / pg.h);
+    addItem({ page: pi, type: 'slot', who, kind, w, h, ...centerSpot(pi, w, h) });
+    refreshCompleteBtn();
+    toast(`Drag it to where ${slotName(who)} ${kind === 'date' ? 'dates it' : kind === 'init' ? 'initials' : 'signs'}.`, 4000);
+  }
+  QS.hooks.openSigners = openSigners;
 
   // On a signing link: send this person's signed copy back to the script that sent it.
   async function finishAsSigner() {

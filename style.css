@@ -316,3 +316,15 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .route-sheet .route-who { font-size: 14px; font-weight: 600; color: #1f2937; }
 .route-sheet .route-row input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
 .route-sheet .route-note { font-weight: 400 !important; margin: 0 0 12px; }
+
+.item.slot { border: 2px dashed #64748b; background: rgba(148, 163, 184, .18); border-radius: 4px; }
+.item.slot .slot-tag { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; background: #334155; color: #fff;
+  font: 700 11px/1.2 system-ui, sans-serif; padding: 2px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.signers-sheet .signer-card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px; margin: 0 0 10px; min-width: 0; }
+.signers-sheet .signer-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.signers-sheet .signer-name { flex: 1; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.signers-sheet .signer-acts { display: flex; gap: 4px; flex: none; }
+.signers-sheet .signer-acts button { min-width: 40px; padding: 6px 8px; }
+.signers-sheet .signer-spots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.signers-sheet input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
+.signers-sheet .signer-add { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
