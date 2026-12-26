@@ -149,6 +149,35 @@ nothing while it is sending, a document already sent asks before sending
 again, and if the answer is lost after the reply went, Quick Sign checks and
 counts it as sent rather than sending it twice.
 
+### A "Sign now" link in the email
+
+Put a link in the email body and the signer taps it to open the document in
+Quick Sign, ready to sign, with no trip through the Inbox and no "open with"
+question:
+
+```
+https://michaelhomere-spec.github.io/Quiksign/#inbox=<the PDF's file name, URL-encoded>
+```
+
+For example, for an attachment named `Lease - 169 Thomas 3L.pdf`:
+
+```
+https://michaelhomere-spec.github.io/Quiksign/#inbox=Lease%20-%20169%20Thomas%203L.pdf
+```
+
+- It opens the **newest unsigned** Inbox document whose **file name** matches
+  (any case; `.pdf` may be left off). If no file name matches, it tries the
+  **subject** (without `QuickSign:`), exactly, then a subject that contains it.
+- Nothing matching (signed already, or the email has not arrived yet): the
+  Inbox list opens and says so.
+- The link holds only the file name. The Inbox connection (the script key or the
+  Google sign-in) stays on the phone and is never in a link, so the link only
+  works on a phone whose Inbox is that Gmail. Not connected yet: it says to
+  connect first.
+- On a phone with the Quick Sign app, a link to
+  `michaelhomere-spec.github.io/Quiksign/` opens in the app.
+- The PDF must still be attached: the Inbox finds documents by their attachment.
+
 A PDF shared into Quick Sign from another app (Share → Quick Sign), or opened
 with **Open a PDF**, gets the same guided signing; only Inbox documents have
 **Complete**, the others end with **Save PDF**.
