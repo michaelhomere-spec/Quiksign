@@ -353,3 +353,10 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .sign-ask { margin: 2px 0; color: #78350f; overflow-wrap: anywhere; }
 .sign-file { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #fff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 0 0 0 8px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 .sign-file .row-del { padding: 8px 10px; }
+/* Bulk send (2026-12-26): one person per line, each with their own copy */
+.route-bulk { width: 100%; min-height: 110px; font: inherit; font-size: 15px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; resize: vertical; box-sizing: border-box; }
+.route-bulk-count { margin: 0; overflow-wrap: anywhere; }
+.route-bulk-on { align-self: flex-start; }
+.bulk-sheet .bulk-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid #e2e8f0; padding: 9px 2px; font: inherit; color: inherit; min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
+.bulk-sheet .bulk-copy .pill { white-space: normal; }
+.bulk-failed .err { color: #b91c1c; }
