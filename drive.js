@@ -621,7 +621,7 @@
   // shows once (Settings → Notifications → "Quick Sign: text the signing link") is pasted
   // here and kept by his Gmail script, never on this phone. Then a signer given a mobile
   // number is also texted their link from his BlueKeys number. Script Inbox only.
-  let textChecked = false, textOld = false;
+  let textChecked = false, textOld = false, sealOld = false;
   function textCard() {
     const cfg = QS.getInbox();
     if (!cfg || cfg.method === 'google') return null;
@@ -630,7 +630,8 @@
       QS.api('ping').then((j) => {
         const on = !!j.text;
         textOld = !(j.v >= 6);
-        if (on !== !!QS.readJSON('qs.textOn') || textOld) { QS.writeJSON('qs.textOn', on); render(); }
+        sealOld = !(j.v >= 7);
+        if (on !== !!QS.readJSON('qs.textOn') || textOld || sealOld) { QS.writeJSON('qs.textOn', on); render(); }
       }).catch(() => {});
     }
     const on = !!QS.readJSON('qs.textOn');
@@ -669,11 +670,52 @@
     return c;
   }
 
+  // The tamper seal (2026-12-26, his pick: option A, free). His Gmail script makes its own key
+  // and certificate the first time this card asks (or the first time a document is finished),
+  // and seals each finished PDF with it. Adobe flags any change after sealing; it shows the
+  // signer as "not verified" unless the reader trusts this certificate, which is why the card
+  // offers the certificate to download and says how. Script Inbox only.
+  let sealInfo = null, sealBusy = false;
+  function sealCard() {
+    const cfg = QS.getInbox();
+    if (!cfg || cfg.method === 'google') return null;
+    const c = card('Tamper seal',
+      p('When everyone has signed, your Gmail script seals the finished PDF with a digital signature over the whole file. If anyone changes it afterwards, Adobe Reader says it was altered. Free: the key is made by your script and never leaves your Google account.'));
+    c.dataset.sealCard = sealOld ? 'old' : sealInfo ? 'on' : 'unknown';
+    if (sealOld) {
+      c.append(p('Your Gmail script needs one update first: Settings → Text signing links shows the steps, or use Copy the updated script below.', 'set-text err'),
+        btn('Copy the updated script', copyScript, 'primary wide'));
+      return c;
+    }
+    if (sealInfo) {
+      c.append(p('Certificate: ' + sealInfo.subject, 'set-text'), p('Fingerprint (SHA-256): ' + sealInfo.fingerprint, 'set-text muted'),
+        p('Adobe shows the seal as "signer not verified" until a reader trusts this certificate. To trust it in Adobe Reader: Menu → Preferences → Signatures → Identities & Trusted Certificates → More → Trusted Certificates → Import, pick this file, then tick "Use this certificate as a trusted root" and "Certified documents".', 'set-text muted'),
+        btn('Save the certificate', () => {
+          const bin = atob(sealInfo.cert); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+          QS.openSheet([new File([u], 'Quick Sign seal.cer', { type: 'application/pkix-cert' })], 'Your seal certificate. Give it to anyone who should see your seal as trusted.');
+        }, 'wide'));
+      return c;
+    }
+    c.append(btn(sealBusy ? 'Making the seal…' : 'Show the seal certificate', async () => {
+      if (sealBusy) return;
+      sealBusy = true; render();
+      try {
+        const j = await QS.api('sealcert');
+        sealInfo = { cert: String(j.cert || ''), fingerprint: String(j.fingerprint || ''), subject: String(j.subject || '') };
+      } catch (e) {
+        if (/unknown action/i.test(String(e.message))) sealOld = true;
+        else toast('Could not reach your Gmail script: ' + e.message, 6000);
+      }
+      sealBusy = false; render();
+    }, 'wide'), p('The first time, your script takes a little while to make its key (up to a minute).', 'set-text muted'));
+    return c;
+  }
+
   function render() {
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
-    body.append(...[driveCard(), inboxCard(), textCard(), assistantCard(), shareCard()].filter(Boolean));
+    body.append(...[driveCard(), inboxCard(), textCard(), sealCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;

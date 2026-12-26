@@ -1967,9 +1967,15 @@
       const key = (docId || (inbox && inbox.id) || 'doc') + (route ? ':route' : '') + (sentAt ? '#r' + Date.now() : '');
       busy(route ? `Sending to ${route.next[0].name}…` : 'Sending back…');
       out = await buildPdf(route ? { slots: true } : {});
+      // Sent straight back through the Gmail script: sealed too, when the script can (v7).
+      let sealIt = false;
+      if (!route && inbox && !viaGmail(getInbox())) {
+        try { sealIt = !!(await api('ping')).seal; } catch (e) { sealIt = false; }
+        if (sealIt) { try { out = await prepareSeal(out); } catch (e) { sealIt = false; console.warn('Quick Sign: no seal slot', e); } }
+      }
       const body = route
         ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone }) => ({ key: k, name, email, ...(phone ? { phone } : {}) })), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
-        : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key };
+        : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}) };
       let ref = '';
       try {
         const j = await apiPost(body);
@@ -2183,6 +2189,8 @@
     // The last signature: the signing certificate goes on as the last page.
     if (sign.step >= sign.of && sign.log) {
       try { out = await addCertificate(out, sign, me); } catch (e) { console.warn('Quick Sign: no certificate page', e); }
+      // The tamper seal (2026-12-26): an empty signature slot the sender's script fills.
+      if (sign.seal) { try { out = await prepareSeal(out); } catch (e) { console.warn('Quick Sign: no seal slot', e); } }
     }
     let j = null;
     try {
@@ -2235,6 +2243,9 @@
   // finished file's own SHA-256 goes out in the email with it.
   async function addCertificate(bytes, sign, me) {
     const { PDFDocument, StandardFonts, rgb } = PDFLib;
+    // The fingerprint of the signed pages, before this page is added (2026-12-26).
+    let signedHash = '';
+    try { signedHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { /* no WebCrypto */ }
     const doc = await PDFDocument.load(bytes);
     const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
     let page = doc.addPage([612, 792]);
@@ -2262,6 +2273,8 @@
     say(`Document: ${sign.title || ''}`, { f: bold });
     say(`Reference: ${sign.ref || ''}   ·   Pages before this one: ${doc.getPageCount() - 1}`, { color: grey });
     if (firstSent && firstSent.h) say(`Original document fingerprint (SHA-256): ${firstSent.h}`, { size: 8.5, color: grey });
+    if (signedHash) say(`Signed pages fingerprint (SHA-256, the pages before this one): ${signedHash}`, { size: 8.5, color: grey });
+    if (sign.seal) say('Sealed: the finished file carries a digital signature over the whole file, so Adobe Reader shows it as altered if anything is changed after signing.', { size: 8.5, color: grey });
     y -= 8;
     const started = log.find((x) => x.e === 'started');
     const parties = [];
@@ -2287,6 +2300,51 @@
     say('Times are recorded by the sender\'s Gmail script on Google\'s clock, except the last signature, timed from the signer\'s device as it was sent. IP addresses were looked up by each signer\'s browser. The finished file\'s own fingerprint (SHA-256) is in the email it comes with. Made by Quick Sign.', { size: 8.5, color: grey });
     return doc.save();
   }
+
+  // The tamper seal's empty slot (2026-12-26, his pick: the free, self-made certificate). A
+  // certification signature (DocMDP, no changes allowed) with room for the signature, which the
+  // sender's Gmail script fills with its own key: the key never comes to this phone. Invisible
+  // (no box on the page). Saved without object streams, so the script finds the slot as text.
+  const SEAL_HEX = 16384, SEAL_PLACE = 9999999999;
+  async function prepareSeal(bytes) {
+    const { PDFDocument, PDFName, PDFNumber, PDFHexString, PDFString, PDFArray, PDFRef } = PDFLib;
+    const doc = await PDFDocument.load(bytes);
+    const ctx = doc.context;
+    // References to objects that are gone (a form flattened elsewhere leaves them in a page's
+    // annotation list): dropped, so the sealed file reads cleanly in strict checkers too.
+    const live = (arr) => {
+      if (!(arr instanceof PDFArray)) return;
+      for (let i = arr.size() - 1; i >= 0; i--) { const v = arr.get(i); if (v instanceof PDFRef && !ctx.lookup(v)) arr.remove(i); }
+    };
+    doc.getPages().forEach((pg) => live(pg.node.lookup(PDFName.of('Annots'))));
+    const af = doc.catalog.lookup(PDFName.of('AcroForm'));
+    if (af) live(af.lookup(PDFName.of('Fields')));
+    const range = PDFArray.withContext(ctx);
+    [0, SEAL_PLACE, SEAL_PLACE, SEAL_PLACE].forEach((n) => range.push(PDFNumber.of(n)));
+    const params = ctx.obj({ Type: 'TransformParams', P: 1, V: PDFName.of('1.2') });
+    const sigRef = ctx.obj({ Type: 'SigRef', TransformMethod: 'DocMDP', TransformParams: params });
+    const sig = ctx.obj({ Type: 'Sig', Filter: 'Adobe.PPKLite', SubFilter: 'adbe.pkcs7.detached' });
+    sig.set(PDFName.of('ByteRange'), range);
+    sig.set(PDFName.of('Contents'), PDFHexString.of('0'.repeat(SEAL_HEX)));
+    sig.set(PDFName.of('Reference'), ctx.obj([sigRef]));
+    sig.set(PDFName.of('M'), PDFString.fromDate(new Date()));
+    sig.set(PDFName.of('Name'), PDFString.of('Quick Sign'));
+    sig.set(PDFName.of('Reason'), PDFString.of('Sealed when everyone had signed: any change after this shows'));
+    const sigObj = ctx.register(sig);
+    const last = doc.getPage(doc.getPageCount() - 1);
+    const widget = ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', Rect: [0, 0, 0, 0], F: 132 });
+    widget.set(PDFName.of('V'), sigObj);
+    widget.set(PDFName.of('T'), PDFString.of('Quick Sign seal'));
+    widget.set(PDFName.of('P'), last.ref);
+    const widgetRef = ctx.register(widget);
+    last.node.addAnnot(widgetRef);
+    const form = doc.getForm();
+    form.acroForm.addField(widgetRef);
+    form.acroForm.dict.set(PDFName.of('SigFlags'), PDFNumber.of(3));
+    doc.catalog.set(PDFName.of('Perms'), ctx.obj({ DocMDP: sigObj }));
+    return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+  }
+  QS.prepareSeal = prepareSeal;
 
   // On a signing link: who asked, which step, and a way to say no.
   function signBanner() {
@@ -2531,7 +2589,7 @@
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
-      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [] };
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);

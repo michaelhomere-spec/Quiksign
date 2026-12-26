@@ -26,6 +26,10 @@
  *     BlueKeys number. The email still goes; a text that cannot go is written in the record.
  *     For that, the script calls BlueKeys over the internet, and Google asks you to allow it.
  *
+ *   - Tamper seal (added 2026-12-26): when everyone has signed, the finished PDF gets a digital
+ *     signature over the whole file, so Adobe Reader shows it as altered if anything changes
+ *     afterwards. The key is made by this script, once, and stays in its own properties.
+ *
  *   - Each of those documents keeps a signing record (who was sent it, opened it, signed or
  *     declined, when by Google's clock, the IP and device their browser reported, and a
  *     SHA-256 fingerprint of each version); it goes out with the finished copy. You can see
@@ -49,7 +53,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 6;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys (2026-12-26)
+const VERSION = 7;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -112,7 +116,8 @@ function doGet(e) {
   }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
-    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_() });
+    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF') });
+    if (p.action === 'sealcert') return json_(Object.assign({ ok: true }, sealInfo_()));
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
     if (p.action === 'drive') return json_(Object.assign({ ok: true }, drive_(p.folder)));
@@ -249,8 +254,15 @@ function complete_(body) {
         m.getAttachments().some(function (a) { return a.getName() === name; });
     });
     if (sentHere && !resend) return { to: to, duplicate: true };
-    const blob = Utilities.newBlob(Utilities.base64Decode(body.pdf), 'application/pdf', name);
-    f.msg.reply(REPLY_TEXT, { attachments: [blob] });
+    let pdf = Utilities.base64Decode(body.pdf);
+    let sealNote = '';
+    if (body.seal === true) {
+      const tmp = { log: [] };
+      pdf = sealOrKeep_(tmp, pdf);
+      sealNote = tmp.log.length && tmp.log[0].e === 'sealed' ? '\n\nSealed: the file carries a digital signature, so any change after signing shows. SHA-256 ' + sha_(pdf) : '';
+    }
+    const blob = Utilities.newBlob(pdf, 'application/pdf', name);
+    f.msg.reply(REPLY_TEXT + sealNote, { attachments: [blob] });
     if (key) cache.put(key, '1', 21600);
     f.msg.getThread().addLabel(doneLabel_());
     markDone_(body.id);
@@ -555,6 +567,7 @@ function signerGet_(key, p) {
     ref: d.ref, name: d.n, title: d.title, by: d.by,
     signer: { key: d.s[d.i].key, name: d.s[d.i].name, email: d.s[d.i].email }, step: d.i + 1, of: d.s.length,
     signers: d.s.map(function (x) { return { key: x.key, name: x.name }; }),
+    seal: d.i + 1 >= d.s.length && !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'),
     log: publicLog_(d),
     data: Utilities.base64Encode(currentPdf_(d))
   };
@@ -563,8 +576,8 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link' }[x.e] || x.e;
-    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed' }[x.e] || x.e;
+    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
   return 'Signing record (' + d.ref + '):\n' + lines.join('\n') + (finalHash ? '\nFinished file SHA-256: ' + finalHash : '') +
@@ -578,7 +591,7 @@ function signerDone_(body) {
   try {
     const key = String(body.t || '');
     const d = docByKey_(key);
-    const bytes = pdfBytes_(body.pdf);
+    let bytes = pdfBytes_(body.pdf);
     const props = PropertiesService.getScriptProperties();
     props.deleteProperty('K:' + key); // one use
     const who = d.s[d.i];
@@ -595,10 +608,13 @@ function signerDone_(body) {
       return { next: d.s[d.i].name, by: d.by, signed: who.name, ref: d.ref };
     }
     d.status = 'done';
-    logEv_(d, { e: 'completed', h: h });
+    // The seal goes on the finished file before it is hashed, filed or sent.
+    bytes = sealOrKeep_(d, bytes);
+    const hDone = sha_(bytes);
+    logEv_(d, { e: 'completed', h: hDone });
     const filed = fileFinal_(d, bytes);
     saveDoc_(d);
-    const record = recordText_(d, h) + (filed ? '\nSaved to Google Drive: ' + filed : '');
+    const record = recordText_(d, hDone) + (filed ? '\nSaved to Google Drive: ' + filed : '');
     const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
     // One copy each, never two (his words, 2026-12-26: "only one though not 2 duplicates"):
     // the reply on the email it came in on (or, for a PDF from anywhere else, a copy to you),
@@ -623,7 +639,7 @@ function signerDone_(body) {
           'Everyone has signed "' + d.title + '". Your copy is attached.\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
       } catch (e) { /* the finished copy is on the original email either way */ }
     });
-    callback_(d, 'completed', { sha256: h, name: d.n, pdf: Utilities.base64Encode(bytes), record: publicLog_(d) });
+    callback_(d, 'completed', { sha256: hDone, name: d.n, pdf: Utilities.base64Encode(bytes), record: publicLog_(d) });
     return { done: true, by: d.by, signed: who.name, ref: d.ref };
   } finally {
     lock.releaseLock();
@@ -820,4 +836,249 @@ function save_(body) {
     } catch (e) { /* already gone: nothing to replace */ }
   }
   return { id: file.getId(), url: file.getUrl(), name: file.getName(), folder: body.sub ? base.getName() + '/' + f.getName() : f.getName(), folderUrl: f.getUrl(), replaced: replaced };
+}
+
+/* ===================== tamper seal (2026-12-26) ===================== */
+// His pick, option A: a free, self-made certificate. When everyone has signed, the finished PDF
+// gets a digital signature over the whole file (a certification signature, no changes allowed),
+// so Adobe Reader says "altered" if anything changes afterwards. The app prepares the PDF with
+// an empty signature slot; this script fills it. The key is made here, once, and kept in this
+// script's own properties: it never leaves your Google account. Adobe shows the signer as "not
+// verified" until someone chooses to trust the certificate (Settings → Tamper seal gives it).
+// Everything is plain JavaScript (BigInt), because Apps Script has no RSA key maker.
+
+const SEAL_HEX = 16384;                 // the slot the app leaves: 8 KB of signature
+const SEAL_MAX_BYTES = 15 * 1024 * 1024; // larger files are sent unsealed (Apps Script memory)
+const SEAL_PLACEHOLDER = /\/ByteRange\s*\[\s*0\s+9999999999\s+9999999999\s+9999999999\s*\]/g;
+
+// ---- bytes and DER ----
+function u8_(signed) { const out = new Array(signed.length); for (let i = 0; i < signed.length; i++) out[i] = signed[i] & 255; return out; }
+function s8_(unsigned) { const out = new Array(unsigned.length); for (let i = 0; i < unsigned.length; i++) out[i] = unsigned[i] > 127 ? unsigned[i] - 256 : unsigned[i]; return out; }
+function sha256u_(bytes) { return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s8_(bytes))); }
+function sha1u_(bytes) { return u8_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_1, s8_(bytes))); }
+function hexOf_(bytes) { return bytes.map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+function derLen_(n) {
+  if (n < 128) return [n];
+  const out = []; while (n > 0) { out.unshift(n & 255); n = Math.floor(n / 256); }
+  return [128 + out.length].concat(out);
+}
+function der_(tag, content) { return [tag].concat(derLen_(content.length), content); }
+function seq_() { return der_(0x30, [].concat.apply([], arguments)); }
+function set_() { return der_(0x31, [].concat.apply([], arguments)); }
+function oid_(text) {
+  const p = text.split('.').map(Number);
+  const out = [40 * p[0] + p[1]];
+  for (let i = 2; i < p.length; i++) {
+    let v = p[i]; const stack = [v & 127]; v = Math.floor(v / 128);
+    while (v > 0) { stack.unshift(128 + (v & 127)); v = Math.floor(v / 128); }
+    Array.prototype.push.apply(out, stack);
+  }
+  return der_(0x06, out);
+}
+function bigBytes_(n) { let h = n.toString(16); if (h.length % 2) h = '0' + h; const out = []; for (let i = 0; i < h.length; i += 2) out.push(parseInt(h.substr(i, 2), 16)); return out; }
+function int_(n) { let b = typeof n === 'bigint' ? bigBytes_(n) : n.slice(); while (b.length > 1 && b[0] === 0 && b[1] < 128) b.shift(); if (b[0] > 127) b.unshift(0); return der_(0x02, b); }
+function utf8_(s) { return u8_(Utilities.newBlob(String(s)).getBytes()); }
+function utf8Str_(s) { return der_(0x0c, utf8_(s)); }
+function octets_(b) { return der_(0x04, b); }
+function bits_(b) { return der_(0x03, [0].concat(b)); }
+const NULL_ = [0x05, 0x00];
+function time_(d) {
+  const z = function (n, w) { return ('000' + n).slice(-w); };
+  const y = d.getUTCFullYear();
+  const s = z(d.getUTCMonth() + 1, 2) + z(d.getUTCDate(), 2) + z(d.getUTCHours(), 2) + z(d.getUTCMinutes(), 2) + z(d.getUTCSeconds(), 2) + 'Z';
+  if (y < 2050) return der_(0x17, utf8_(z(y % 100, 2) + s));
+  return der_(0x18, utf8_(z(y, 4) + s));
+}
+
+// ---- RSA, in BigInt ----
+function bytesBig_(b) { let h = ''; for (let i = 0; i < b.length; i++) h += ('0' + b[i].toString(16)).slice(-2); return BigInt('0x' + (h || '0')); }
+function modPow_(base, exp, m) {
+  let r = 1n; base %= m;
+  while (exp > 0n) { if (exp & 1n) r = (r * base) % m; exp >>= 1n; if (exp) base = (base * base) % m; }
+  return r;
+}
+function modInv_(a, m) {
+  let t = 0n, nt = 1n, r = m, nr = ((a % m) + m) % m;
+  while (nr !== 0n) { const q = r / nr; [t, nt] = [nt, t - q * nt]; [r, nr] = [nr, r - q * nr]; }
+  if (r !== 1n) throw new Error('no inverse');
+  return t < 0n ? t + m : t;
+}
+// Random bytes from Google's UUIDs (Java's SecureRandom), hashed.
+function randomBytes_(n) {
+  const out = [];
+  let i = 0;
+  while (out.length < n) {
+    const seed = Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid() + ':' + (i++) + ':' + Date.now();
+    Array.prototype.push.apply(out, sha256u_(utf8_(seed)));
+  }
+  return out.slice(0, n);
+}
+const SMALL_PRIMES_ = (function () { const out = []; for (let n = 3; n < 2000; n += 2) { let p = true; for (let d = 3; d * d <= n; d += 2) if (n % d === 0) { p = false; break; } if (p) out.push(BigInt(n)); } return out; })();
+function probablePrime_(n, rounds) {
+  for (const p of SMALL_PRIMES_) { if (n === p) return true; if (n % p === 0n) return false; }
+  let d = n - 1n, s = 0; while ((d & 1n) === 0n) { d >>= 1n; s++; }
+  for (let k = 0; k < rounds; k++) {
+    const a = 2n + bytesBig_(randomBytes_(64)) % (n - 4n);
+    let x = modPow_(a, d, n);
+    if (x === 1n || x === n - 1n) continue;
+    let ok = false;
+    for (let r = 1; r < s; r++) { x = (x * x) % n; if (x === n - 1n) { ok = true; break; } }
+    if (!ok) return false;
+  }
+  return true;
+}
+function randomPrime_(bits) {
+  for (;;) {
+    const b = randomBytes_(bits / 8);
+    b[0] |= 0xc0; b[b.length - 1] |= 1; // top two bits set (n has the full length), odd
+    let c = bytesBig_(b);
+    for (let step = 0; step < 4000; step++, c += 2n) {
+      if ((c - 1n) % 65537n === 0n) continue;
+      if (probablePrime_(c, 8)) return c;
+    }
+  }
+}
+function newRsaKey_() {
+  const e = 65537n;
+  for (;;) {
+    const p = randomPrime_(1024), q = randomPrime_(1024);
+    if (p === q) continue;
+    const n = p * q;
+    const phi = (p - 1n) * (q - 1n);
+    const d = modInv_(e, phi);
+    return { n: n, e: e, d: d, p: p, q: q, dp: d % (p - 1n), dq: d % (q - 1n), qi: modInv_(q, p) };
+  }
+}
+// RSASSA-PKCS1-v1_5 with SHA-256, signed with the private key (CRT) and checked with the public one.
+function rsaSign_(key, messageBytes) {
+  const digestInfo = seq_(seq_(oid_('2.16.840.1.101.3.4.2.1'), NULL_), octets_(sha256u_(messageBytes)));
+  const k = bigBytes_(key.n).length;
+  const pad = [0, 1]; while (pad.length < k - digestInfo.length - 1) pad.push(255); pad.push(0);
+  const m = bytesBig_(pad.concat(digestInfo));
+  const m1 = modPow_(m, key.dp, key.p), m2 = modPow_(m, key.dq, key.q);
+  let h = (key.qi * (m1 - m2)) % key.p; if (h < 0n) h += key.p;
+  const s = m2 + h * key.q;
+  if (modPow_(s, key.e, key.n) !== m) throw new Error('the seal did not check out');
+  const out = bigBytes_(s); while (out.length < k) out.unshift(0);
+  return out;
+}
+
+// ---- the certificate ----
+const SHA256_RSA_ = function () { return seq_(oid_('1.2.840.113549.1.1.11'), NULL_); };
+function sealName_() {
+  const email = String(Session.getEffectiveUser().getEmail() || 'Quick Sign');
+  return seq_(set_(seq_(oid_('2.5.4.3'), utf8Str_('Quick Sign seal for ' + email).slice(0))),
+    set_(seq_(oid_('2.5.4.10'), utf8Str_('Quick Sign'))));
+}
+function newSealCert_(key) {
+  const name = sealName_();
+  const now = new Date();
+  const from = new Date(now.getTime() - 86400000), until = new Date(Date.UTC(now.getUTCFullYear() + 20, now.getUTCMonth(), now.getUTCDate()));
+  const rsaPublic = seq_(int_(key.n), int_(key.e));
+  const spki = seq_(seq_(oid_('1.2.840.113549.1.1.1'), NULL_), bits_(rsaPublic));
+  const serial = randomBytes_(16); serial[0] &= 0x7f; serial[0] |= 0x10;
+  const extensions = der_(0xa3, seq_(
+    seq_(oid_('2.5.29.19'), octets_(seq_())),                                   // basic constraints: not a CA
+    seq_(oid_('2.5.29.15'), [0x01, 0x01, 0xff], octets_([0x03, 0x02, 0x06, 0xc0])), // key usage (critical): signatures, non-repudiation
+    seq_(oid_('2.5.29.14'), octets_(octets_(sha1u_(rsaPublic))))                 // subject key identifier
+  ));
+  const tbs = seq_(der_(0xa0, int_([2])), int_(serial), SHA256_RSA_(), name, seq_(time_(from), time_(until)), name, spki, extensions);
+  return seq_(tbs, SHA256_RSA_(), bits_(rsaSign_(key, tbs)));
+}
+/** The seal's key and certificate, made the first time they are needed. */
+function sealKey_() {
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty('SEAL_KEY'), cert = props.getProperty('SEAL_CERT');
+  if (raw && cert) {
+    const j = JSON.parse(raw), key = {};
+    Object.keys(j).forEach(function (k) { key[k] = BigInt('0x' + j[k]); });
+    return { key: key, cert: u8_(Utilities.base64Decode(cert)) };
+  }
+  const key = newRsaKey_();
+  const certBytes = newSealCert_(key);
+  const store = {}; Object.keys(key).forEach(function (k) { store[k] = key[k].toString(16); });
+  props.setProperty('SEAL_KEY', JSON.stringify(store));
+  props.setProperty('SEAL_CERT', Utilities.base64Encode(s8_(certBytes)));
+  return { key: key, cert: certBytes };
+}
+function sealInfo_() {
+  const s = sealKey_();
+  return { cert: Utilities.base64Encode(s8_(s.cert)), fingerprint: hexOf_(sha256u_(s.cert)).toUpperCase().match(/../g).join(':'),
+    subject: 'Quick Sign seal for ' + String(Session.getEffectiveUser().getEmail() || '') };
+}
+
+// ---- the signature (CMS, detached: adbe.pkcs7.detached) ----
+function cmsSignature_(seal, contentDigest) {
+  // The certificate's issuer and serial, read back out of it.
+  const cert = seal.cert;
+  const read = function (b, at) { // [tag, start of content, length, end]
+    let len = b[at + 1], off = at + 2;
+    if (len > 127) { const n = len - 128; len = 0; for (let i = 0; i < n; i++) len = len * 256 + b[off + i]; off += n; }
+    return { tag: b[at], start: off, len: len, end: off + len };
+  };
+  const top = read(cert, 0), tbs = read(cert, top.start);
+  let at = tbs.start;
+  const ver = read(cert, at); at = ver.end;                     // [0] version
+  const serial = read(cert, at); const serialDer = cert.slice(at, serial.end); at = serial.end;
+  const alg = read(cert, at); at = alg.end;
+  const issuer = read(cert, at); const issuerDer = cert.slice(at, issuer.end);
+  const attrs = [
+    seq_(oid_('1.2.840.113549.1.9.3'), set_(oid_('1.2.840.113549.1.7.1'))),   // content type: data
+    seq_(oid_('1.2.840.113549.1.9.5'), set_(time_(new Date()))),               // signing time
+    seq_(oid_('1.2.840.113549.1.9.4'), set_(octets_(contentDigest)))           // message digest
+  ];
+  const signedAttrs = set_.apply(null, attrs);                                  // signed as a SET (tag 31)
+  const signature = rsaSign_(seal.key, signedAttrs);
+  const signerInfo = seq_(int_([1]), seq_(issuerDer, serialDer), seq_(oid_('2.16.840.1.101.3.4.2.1'), NULL_),
+    [0xa0].concat(signedAttrs.slice(1)),                                         // [0] IMPLICIT in the message
+    seq_(oid_('1.2.840.113549.1.1.1'), NULL_), octets_(signature));
+  const signedData = seq_(int_([1]), set_(seq_(oid_('2.16.840.1.101.3.4.2.1'), NULL_)), seq_(oid_('1.2.840.113549.1.7.1')),
+    der_(0xa0, cert), set_(signerInfo));
+  return seq_(oid_('1.2.840.113549.1.7.2'), der_(0xa0, signedData));
+}
+
+/** Fills the empty signature slot the app left. Returns the sealed bytes (signed, Apps Script style) or throws why not. */
+function seal_(signedBytes) {
+  if (signedBytes.length > SEAL_MAX_BYTES) throw new Error('the file is over 15 MB');
+  const b = u8_(signedBytes);
+  let text = '';
+  for (let i = 0; i < b.length; i += 8192) text += String.fromCharCode.apply(null, b.slice(i, i + 8192));
+  const ranges = []; let m; SEAL_PLACEHOLDER.lastIndex = 0;
+  while ((m = SEAL_PLACEHOLDER.exec(text))) ranges.push({ at: m.index, len: m[0].length });
+  if (!ranges.length) throw new Error('no seal slot in the PDF (the signer\'s Quick Sign was out of date)');
+  if (ranges.length > 1) throw new Error('more than one seal slot in the PDF');
+  const br = ranges[0];
+  // The empty /Contents of the same signature: the zero-filled hex string nearest the ByteRange.
+  const re = /\/Contents\s*<(0+)>/g; let best = null;
+  while ((m = re.exec(text))) {
+    if (m[1].length !== SEAL_HEX) continue;
+    const gap = Math.abs(m.index - br.at);
+    if (!best || gap < best.gap) best = { gap: gap, lt: m.index + m[0].indexOf('<') };
+  }
+  if (!best || best.gap > 4096) throw new Error('the seal slot is incomplete');
+  const a = best.lt, c = a + SEAL_HEX + 2;
+  const range = '/ByteRange [0 ' + a + ' ' + c + ' ' + (b.length - c) + ']';
+  if (range.length > br.len) throw new Error('the seal slot is too small');
+  const rangeText = range + ' '.repeat(br.len - range.length);
+  for (let i = 0; i < rangeText.length; i++) b[br.at + i] = rangeText.charCodeAt(i);
+  if (b[a] !== 60 || b[c - 1] !== 62) throw new Error('the seal slot moved');
+  const digest = sha256u_(b.slice(0, a).concat(b.slice(c)));
+  const cms = cmsSignature_(sealKey_(), digest);
+  const hex = hexOf_(cms);
+  if (hex.length > SEAL_HEX) throw new Error('the seal is larger than its slot');
+  const filled = hex + '0'.repeat(SEAL_HEX - hex.length);
+  for (let i = 0; i < SEAL_HEX; i++) b[a + 1 + i] = filled.charCodeAt(i);
+  return s8_(b);
+}
+/** Seals if it can; the finished copy goes out either way, and the record says which. */
+function sealOrKeep_(d, bytes) {
+  if (PropertiesService.getScriptProperties().getProperty('SEAL_OFF')) return bytes;
+  try {
+    const out = seal_(bytes);
+    if (d) logEv_(d, { e: 'sealed' });
+    return out;
+  } catch (e) {
+    if (d) logEv_(d, { e: 'notsealed', reason: String(e && e.message || e).slice(0, 160) });
+    return bytes;
+  }
 }
