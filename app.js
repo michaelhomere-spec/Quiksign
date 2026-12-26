@@ -787,41 +787,121 @@
   // signatures end up on one PDF"): <who>_sig_*, <who>_init_*, <who>_date_* are that person's,
   // e.g. remi_sig_1. Whose turn it is decides which fields are guided: yours (no prefix) on a
   // PDF you opened, the signer's own on a signing link. Everyone else's are shown, not filled.
+  // More kinds (2026-12-26, SignWell parity): text_*, check_*, choice_* (also dropdown_,
+  // select_), for you or, with a name in front, for another signer. These need the "_" (a
+  // plain "Text1" from a form maker is not a guided field), unlike sig/init/date.
+  // BlueKeys' own SignWell names work as they are, as numbered signers (signer1, signer2 ...):
+  // a field or a hidden text tag {{s:1}}, {{i:2}}, {{d:1}}, {{t:1:r}}, {{text:2:y}}, {{c:1}},
+  // or [sig|req|signer1], [text|req|signer0]. tenant_* and landlord_* read as signer 1 and 2
+  // on a document that has numbered signers.
   const KIND = '(sig|signature|init|initial|initials|date)(?:[_\\-\\s.]|\\d|$)';
+  const KIND2 = '(text|txt|check|checkbox|choice|select|dropdown)';
   const OWN_RE = new RegExp('^' + KIND), OTHER_RE = new RegExp('^([a-z0-9]{1,24})[_\\-]' + KIND);
+  const OWN2_RE = new RegExp('^' + KIND2 + '[_\\-]'), OTHER2_RE = new RegExp('^([a-z0-9]{1,24})[_\\-]' + KIND2 + '(?:[_\\-\\s.]|\\d|$)');
+  // Words that start ordinary field names (start_date, birth_date) and are never a signer.
+  const NOT_A_SIGNER = new Set(['start', 'end', 'birth', 'due', 'issue', 'effective', 'expiration', 'expiry', 'exp', 'signed', 'sign',
+    'move', 'lease', 'today', 'current', 'print', 'full', 'first', 'last', 'middle', 'company', 'business', 'home', 'work', 'cell',
+    'mobile', 'email', 'phone', 'contact', 'hire', 'closing', 'payment', 'pay', 'rent', 'notice', 'renewal', 'inspection', 'other', 'form']);
+  const kindOf = (word) => /^sig/.test(word) ? 'sig' : /^init/.test(word) ? 'init' : word === 'date' ? 'date'
+    : /^(text|txt)$/.test(word) ? 'text' : /^check/.test(word) ? 'check' : 'choice';
+  // A SignWell or Dropbox Sign tag, as a field name or as text on the page.
+  const SW_TYPES = { s: 'sig', sig: 'sig', signature: 'sig', i: 'init', initial: 'init', initials: 'init', d: 'date', date: 'date',
+    t: 'text', text: 'text', c: 'check', check: 'check', checkbox: 'check', dropdown: 'choice', select: 'choice', l: 'choice' };
+  function tagOf(str) {
+    const t = String(str || '').trim();
+    let m = t.match(/^\{\{\s*([^{}]{1,120}?)\s*\}\}/);
+    if (m) {
+      // {{type:signer:required:label:prefill:api_id:width:height}}; a size is the last two numbers.
+      const parts = m[1].split(':').map((x) => x.trim());
+      const type = SW_TYPES[(parts[0] || '').toLowerCase()];
+      if (type && /^\d+$/.test(parts[1] || '')) {
+        const n = parts.length >= 8 && /^\d+$/.test(parts[parts.length - 1]) && /^\d+$/.test(parts[parts.length - 2]);
+        return { kind: type, n: Number(parts[1]), optional: /^n/i.test(parts[2] || ''), label: parts[3] || '',
+          w: n ? Number(parts[parts.length - 2]) : 0, h: n ? Number(parts[parts.length - 1]) : 0 };
+      }
+    }
+    m = t.match(/^\[\s*([a-z]+)\s*\|\s*([a-z]*)\s*\|\s*signer(\d+)\s*(?:\|[^\]]*)?\]/i);
+    if (m && SW_TYPES[m[1].toLowerCase()]) return { kind: SW_TYPES[m[1].toLowerCase()], n: Number(m[3]), zero: true, optional: /^no/i.test(m[2]), label: '', w: 0, h: 0 };
+    return null;
+  }
   const fieldOf = (name) => {
-    const n = String(name || '').split('.').pop().trim().toLowerCase();
-    const own = n.match(OWN_RE), other = own ? null : n.match(OTHER_RE);
-    const word = own ? own[1] : other ? other[2] : null;
-    if (!word) return null;
-    return { kind: /^sig/.test(word) ? 'sig' : /^init/.test(word) ? 'init' : 'date', who: other ? other[1] : '' };
+    const raw = String(name || '').split('.').pop().trim();
+    const tg = tagOf(raw.replace(/_\d+$/, ''));
+    if (tg) return { kind: tg.kind, who: 'signer' + tg.n, tag: tg };
+    const n = raw.toLowerCase();
+    let m = n.match(OWN_RE) || n.match(OWN2_RE);
+    if (m) return { kind: kindOf(m[1]), who: '' };
+    m = n.match(OTHER_RE) || n.match(OTHER2_RE);
+    if (m && !NOT_A_SIGNER.has(m[1])) return { kind: kindOf(m[2]), who: m[1] };
+    return null;
   };
   const guideWho = () => (docSign ? docSign.who : '');
   const guideKind = (name) => { const f = fieldOf(name); return f && f.who === guideWho() ? f.kind : null; };
   let otherFields = [];     // fields for other signers, in reading order
-  const GUIDE_WORDS = { sig: ['Signature', 'Sign'], init: ['Initials', 'Initial'], date: ['Date', 'Date'] };
+  const GUIDE_WORDS = { sig: ['Signature', 'Sign'], init: ['Initials', 'Initial'], date: ['Date', 'Date'], text: ['Text', 'Type'], check: ['Checkbox', 'Check'], choice: ['Choice', 'Pick'] };
   let guide = null;        // { fields: [{ key, name, kind, page, x, y, w, h, skipped, el }], cur, active }
   let guideWaiting = null; // a field waiting for a signature or initials to be drawn
   const isInitials = (s) => s.kind === 'initials' || /^init/i.test(s.name || '') || /initials/i.test(s.name || '');
 
+  const TAG_SIZE = { sig: [200, 28], init: [60, 22], date: [110, 20], text: [160, 20], check: [14, 14], choice: [140, 20] };
   async function findGuideFields() {
     const out = [];
+    let zeroBased = false;
+    const seenTags = [];
     for (let pi = 0; pi < pages.length; pi++) {
       let anns = [];
-      try { anns = await pages[pi].pdfPage.getAnnotations(); } catch (e) { continue; }
+      try { anns = await pages[pi].pdfPage.getAnnotations(); } catch (e) { anns = []; }
       const vp = pages[pi].pdfPage.getViewport({ scale: 1 });
       anns.forEach((a, n) => {
         if (a.subtype !== 'Widget' || !a.rect) return;
         const fo = fieldOf(a.fieldName);
         if (!fo) return;
-        const kind = fo.kind;
         const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
         const L = Math.min(x1, x2), T = Math.min(y1, y2), W = Math.abs(x2 - x1), H = Math.abs(y2 - y1);
         if (W < 2 || H < 2) return;
-        out.push({ key: `${a.fieldName}@${pi}:${n}`, name: a.fieldName, kind, who: fo.who, page: pi,
+        // Already filled in (BlueKeys fills a tenant's details before it goes out): left as it is.
+        const v = a.fieldValue;
+        const prefilled = a.checkBox ? (v && v !== 'Off') : (typeof v === 'string' ? v.trim() !== '' && !tagOf(v) : Array.isArray(v) ? v.length > 0 : false);
+        if (fo.tag && fo.tag.zero) zeroBased = true;
+        const kind = a.checkBox ? 'check' : (a.fieldType === 'Ch' && fo.kind === 'text') ? 'choice' : fo.kind;
+        const options = Array.isArray(a.options) ? a.options.map((o) => String(o.displayValue || o.exportValue || '')).filter(Boolean) : [];
+        out.push({ key: `${a.fieldName}@${pi}:${n}`, name: a.fieldName, kind, who: fo.who, page: pi, prefilled: !!prefilled, options,
+          optional: !!(fo.tag && fo.tag.optional), label: fo.tag ? fo.tag.label : '', tagged: !!fo.tag,
           x: L / vp.width, y: T / vp.height, w: W / vp.width, h: H / vp.height });
+        if (fo.tag) seenTags.push({ page: pi, x: L / vp.width, y: T / vp.height, w: W / vp.width, h: H / vp.height });
+      });
+      // Text tags on the page (BlueKeys writes them in white, flattened): SignWell's top-left
+      // corner is the tag's, and the box runs down from there, its size from the tag or the kind.
+      let tc = null;
+      try { tc = await pages[pi].pdfPage.getTextContent(); } catch (e) { tc = null; }
+      ((tc && tc.items) || []).forEach((it, n) => {
+        const str = String(it.str || '');
+        if (!/\{\{|\[[a-z]+\|/i.test(str)) return;
+        const re = /\{\{[^}]{1,120}\}\}|\[[a-z]+\|[^\]]{0,60}\]/gi;
+        let m;
+        while ((m = re.exec(str))) {
+          const tg = tagOf(m[0]);
+          if (!tg) continue;
+          if (tg.zero) zeroBased = true;
+          const tr = it.transform || [1, 0, 0, 1, 0, 0];
+          const size = Math.hypot(tr[0], tr[1]) || 10;
+          const before = str.slice(0, m.index).length / Math.max(1, str.length) * (it.width || 0);
+          const [dw, dh] = TAG_SIZE[tg.kind];
+          const w = tg.w || dw, h = tg.h || dh;
+          const top = tr[5] + size * 0.8, left = tr[4] + before;
+          const [x1, y1, x2, y2] = vp.convertToViewportRectangle([left, top - h, left + w, top]);
+          const L = Math.min(x1, x2) / vp.width, T = Math.min(y1, y2) / vp.height, W = Math.abs(x2 - x1) / vp.width, H = Math.abs(y2 - y1) / vp.height;
+          // A field named with the same tag at that spot is the same thing.
+          if (seenTags.some((f) => f.page === pi && Math.abs(f.x - L) < 0.03 && Math.abs(f.y - T) < 0.06)) continue;
+          out.push({ key: `tag:${m[0]}@${pi}:${n}:${m.index}`, name: '', kind: tg.kind, who: 'signer' + tg.n, page: pi, prefilled: false, options: [],
+            optional: tg.optional, label: tg.label, tagged: true, x: clamp(L, 0, 1), y: clamp(T, 0, 1), w: Math.min(W, 1), h: Math.min(H, 1) });
+        }
       });
     }
+    // Dropbox Sign counts signers from 0 when a document uses signer0.
+    if (zeroBased) out.forEach((f) => { const m = f.tagged && f.who.match(/^signer(\d+)$/); if (m) f.who = 'signer' + (Number(m[1]) + 1); });
+    // tenant_* and landlord_* beside numbered signers are signer 1 and signer 2.
+    if (out.some((f) => /^signer\d+$/.test(f.who))) out.forEach((f) => { if (f.who === 'tenant') f.who = 'signer1'; else if (f.who === 'landlord') f.who = 'signer2'; });
     // Reading order. Fields on one line (tops within 1% of the page) go left to right.
     out.sort((a, b) => a.page - b.page || (Math.abs(a.y - b.y) > 0.01 ? a.y - b.y : a.x - b.x));
     return out;
@@ -841,8 +921,8 @@
     endGuide(true);
     const all = await findGuideFields();
     const me = guideWho();
-    const fields = all.filter((f) => f.who === me);
-    otherFields = all.filter((f) => f.who && f.who !== me);
+    const fields = all.filter((f) => f.who === me && !f.prefilled);
+    otherFields = all.filter((f) => f.who && f.who !== me && !f.prefilled);
     drawOtherFields();
     if (!fields.length) return;
     guide = { fields, cur: -1, active: false };
@@ -869,13 +949,16 @@
   // in on, e.g. "Signers: Remi Gill <remi@example.com>, Tom <tom@example.com>". The first word
   // of each name is the prefix of that person's fields (remi_sig_1). One with no address can
   // be given one on the phone; one left blank is skipped and their fields stay empty.
-  const capWord = (w) => String(w || '').charAt(0).toUpperCase() + String(w || '').slice(1);
+  const capWord = (w) => { const m = String(w || '').match(/^signer(\d+)$/); return m ? `Signer ${m[1]}` : String(w || '').charAt(0).toUpperCase() + String(w || '').slice(1); };
   function parseSigners(text) {
     const m = String(text || '').match(/^[ \t>*-]*signers?(?:\s+after\s+me)?\s*[:\-]\s*(.+)$/im);
     if (!m) return [];
     return m[1].split(/\s*[,;]\s*|\s+and\s+/i).map((part) => {
       const em = part.match(/<?([^\s<>@,;"']+@[^\s<>@,;"']+\.[a-z]{2,})>?/i);
-      const name = part.replace(em ? em[0] : '', ' ').replace(/[:()"<>]/g, ' ').replace(/\s+/g, ' ').trim();
+      let name = part.replace(em ? em[0] : '', ' ').replace(/[:()"<>]/g, ' ').replace(/\s+/g, ' ').trim();
+      // A number in front is a numbered signer (BlueKeys' signer 1, 2, 3): "1 Tagesia Rhodes <...>".
+      const num = name.match(/^(?:signer\s*)?#?(\d{1,2})[.)]?\s*(.*)$/i);
+      if (num) { name = num[2].trim(); return { key: 'signer' + Number(num[1]), name: name || `Signer ${Number(num[1])}`, email: em ? em[1] : '' }; }
       const key = (name.split(' ')[0] || (em ? em[1].split('@')[0] : '')).toLowerCase().replace(/[^a-z0-9]/g, '');
       return key ? { key, name: name || capWord(key), email: em ? em[1] : '' } : null;
     }).filter(Boolean);
@@ -886,13 +969,13 @@
     [...docSigners, ...listedSigners()].forEach((x) => { if (!out[x.key]) out[x.key] = x.name; });
     return out;
   }
-  const SLOT_WORDS = { sig: 'Sign', init: 'Initial', date: 'Date' };
+  const SLOT_WORDS = { sig: 'Sign', init: 'Initial', date: 'Date', text: 'Text', check: 'Check' };
   const slotName = (who) => { const n = signerNames()[who]; return n ? n.split(' ')[0] : capWord(who); };
   // A signer added in the app gets a field prefix from their first name, never one that reads
   // as your own field (sig_..., date_...) and never one already used.
   function signerKey(name, taken) {
     let k = String(name || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'signer';
-    if (OWN_RE.test(k + '_sig_1')) k = 'p' + k;
+    if (OWN_RE.test(k + '_sig_1') || NOT_A_SIGNER.has(k) || /^signer\d+$/.test(k)) k = 'p' + k;
     let out = k, i = 2;
     while (taken.has(out)) out = k + i++;
     return out;
@@ -924,7 +1007,8 @@
     };
     docSigners.forEach((x) => add(x.key, x.name, x.email, true));
     listed.forEach((x) => add(x.key, x.name, x.email, false));
-    [...counts.keys()].forEach((who) => add(who, '', '', false));
+    const num = (k) => { const m = k.match(/^signer(\d+)$/); return m ? Number(m[1]) : Infinity; };
+    [...counts.keys()].sort((a, b) => num(a) - num(b)).forEach((who) => add(who, '', '', false));
     return out;
   }
 
@@ -1004,10 +1088,11 @@
       $('guideStep').textContent = `${done} of ${total} done`;
       $('guideHint').textContent = skipped ? `${skipped} skipped. Tap a yellow box to fill it.` : '';
     } else {
-      const words = GUIDE_WORDS[f.kind][0];
-      $('guideStep').textContent = `${words} · ${guide.cur + 1} of ${total}`;
-      $('guideHint').textContent = f.kind === 'date' ? `Fills today's date (${today()}).` : 'Tap the yellow box or the button.';
-      $('guideFill').textContent = f.kind === 'sig' ? '✍️ Sign here' : f.kind === 'init' ? '✍️ Initial here' : '📅 Add date';
+      const words = (f.label && f.kind !== 'sig' && f.kind !== 'init') ? f.label : GUIDE_WORDS[f.kind][0];
+      $('guideStep').textContent = `${words}${f.optional ? ' (optional)' : ''} · ${guide.cur + 1} of ${total}`;
+      $('guideHint').textContent = f.kind === 'date' ? `Fills today's date (${today()}).` : f.kind === 'text' ? 'Tap to type it in.'
+        : f.kind === 'check' ? 'Tap to put a check in the box.' : f.kind === 'choice' ? 'Tap to pick one.' : 'Tap the yellow box or the button.';
+      $('guideFill').textContent = { sig: '✍️ Sign here', init: '✍️ Initial here', date: '📅 Add date', text: '⌨️ Type here', check: '☑ Check', choice: '▾ Choose' }[f.kind];
     }
     $('guideFinish').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
   }
@@ -1025,7 +1110,18 @@
     if (!guide || guide.cur < 0) return;
     const f = guide.fields[guide.cur];
     if (fieldDone(f)) { goField(nextOpen(guide.cur)); return; }
-    if (f.kind === 'date') { fillField(f, null); return; }
+    if (f.kind === 'date' || f.kind === 'check') { fillField(f, null); return; }
+    if (f.kind === 'text') {
+      const t = prompt(f.label || 'Type it in:', '');
+      if (t === null || !t.trim()) return;
+      fillField(f, null, t.trim());
+      return;
+    }
+    if (f.kind === 'choice') {
+      const v = await pickOption(f);
+      if (v) fillField(f, null, v);
+      return;
+    }
     const sigs = getSigs();
     let s = null;
     if (f.kind === 'init') s = sigs.find(isInitials) || null;
@@ -1043,14 +1139,18 @@
     fillField(f, s);
   }
 
-  async function fillField(f, s) {
+  async function fillField(f, s, value) {
     if (!guide || !pages[f.page]) return;
     const pg = pages[f.page];
     const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
-    if (f.kind === 'date') {
+    if (f.kind === 'check') {
+      // An X filling the box (Helvetica has no check mark), in the middle.
+      const size = clamp(Math.min(W, H) * 1.05, 6, 18);
+      addItem({ page: f.page, type: 'text', text: 'X', fs: size / pg.w, x: clamp((f.x * pg.w + (W - size * 0.67) / 2) / pg.w, 0, 1), y: clamp((f.y * pg.h + (H - size) / 2) / pg.h, 0, 1), field: f.key });
+    } else if (f.kind === 'date' || f.kind === 'text' || f.kind === 'choice') {
       const size = clamp(H * 0.7, 7, 14);
       const T = f.y * pg.h + Math.max(0, (H - size * 1.2) / 2);
-      addItem({ page: f.page, type: 'text', text: today(), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
+      addItem({ page: f.page, type: 'text', text: f.kind === 'date' ? today() : String(value || ''), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
     } else {
       const img = await loadImg(s.src);
       const ratio = img.height / img.width;
@@ -1068,6 +1168,26 @@
     const next = nextOpen(guide.fields.indexOf(f));
     refreshGuide();
     setTimeout(() => goField(next), 350);
+  }
+
+  // A dropdown's choices, as buttons; a dropdown with none listed asks for the words.
+  function pickOption(f) {
+    if (!f.options || !f.options.length) {
+      const t = prompt(f.label || 'Type your choice:', '');
+      return Promise.resolve(t && t.trim() ? t.trim() : null);
+    }
+    return new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet');
+      const cardEl = el('div', 'sheet-card');
+      const done = (v) => { wrap.remove(); resolve(v); };
+      cardEl.append(el('p', null, f.label || 'Pick one'));
+      const col = el('div', 'col');
+      f.options.slice(0, 30).forEach((o) => col.append(btn(o, () => done(o), 'big option-btn')));
+      col.append(btn('Cancel', () => done(null), 'ghost'));
+      cardEl.append(col); wrap.append(cardEl);
+      wrap.onclick = (e) => { if (e.target === wrap) done(null); };
+      document.body.append(wrap);
+    });
   }
 
   $('guideFill').onclick = () => fillCurrent();
@@ -1088,7 +1208,7 @@
   function filledFieldNames() {
     if (!guide) return new Set();
     const by = new Map();
-    guide.fields.forEach((f) => { const v = by.get(f.name); by.set(f.name, (v === undefined ? true : v) && fieldDone(f)); });
+    guide.fields.forEach((f) => { if (!f.name) return; const v = by.get(f.name); by.set(f.name, (v === undefined ? true : v) && fieldDone(f)); });
     return new Set([...by].filter(([, ok]) => ok).map(([n]) => n));
   }
 
@@ -1887,7 +2007,9 @@
           const inp = el('input');
           inp.type = 'email'; inp.placeholder = 'Email address'; inp.value = x.email; inp.autocomplete = 'off';
           inp.setAttribute('aria-label', 'Email for ' + x.name);
-          row.append(el('span', 'route-who', `${x.name} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp);
+          const me = String((getInbox() || {}).email || '').toLowerCase();
+          const you = me && x.email.toLowerCase() === me ? ' (you)' : '';
+          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp);
           cardEl.append(row);
           inputs.push({ x, inp });
         });
@@ -1976,7 +2098,7 @@
         em.onchange = () => { docSigners = take().map((y) => (y.key === x.key ? { ...y, email: em.value.trim() } : y)); save(); };
         const spots = el('div', 'signer-spots');
         spots.append(el('span', 'muted small', x.count ? `${x.count} spot${x.count === 1 ? '' : 's'} · add:` : 'Mark where they sign:'));
-        [['sig', 'Sign'], ['init', 'Initial'], ['date', 'Date']].forEach(([k, w]) => spots.append(btn(w, () => {
+        [['sig', 'Sign'], ['init', 'Initial'], ['date', 'Date'], ['text', 'Text'], ['check', 'Check']].forEach(([k, w]) => spots.append(btn(w, () => {
           docSigners = take().map((y) => (y.key === x.key ? { ...y, email: em.value.trim() } : y));
           wrap.remove(); save(); placeSlot(x.key, k);
         }, 'small')));
@@ -2008,11 +2130,11 @@
   // A spot for one signer, in the middle of the page on screen, to drag where they sign.
   function placeSlot(who, kind) {
     const pi = visiblePageIndex(), pg = pages[pi];
-    const [wp, hp] = { sig: [200, 28], init: [60, 22], date: [110, 20] }[kind];
+    const [wp, hp] = TAG_SIZE[kind] || [160, 20];
     const w = Math.min(0.9, wp / pg.w), h = Math.min(0.2, hp / pg.h);
     addItem({ page: pi, type: 'slot', who, kind, w, h, ...centerSpot(pi, w, h) });
     refreshCompleteBtn();
-    toast(`Drag it to where ${slotName(who)} ${kind === 'date' ? 'dates it' : kind === 'init' ? 'initials' : 'signs'}.`, 4000);
+    toast(`Drag it to where ${slotName(who)} ${{ date: 'dates it', init: 'initials', text: 'types', check: 'checks' }[kind] || 'signs'}.`, 4000);
   }
   QS.hooks.openSigners = openSigners;
 
