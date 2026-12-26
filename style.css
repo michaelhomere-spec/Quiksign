@@ -338,3 +338,9 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .set-rules input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
 .set-rule { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .set-rule span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* Copies and access codes (2026-12-26) */
+.route-sheet .route-copy-line { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.route-sheet .route-copy-line input { flex: 1 1 auto; }
+.route-sheet .route-copy .row-del { flex: 0 0 auto; }
+.route-sheet .route-add-copy { align-self: flex-start; margin: 0 0 12px; }
+.code-problem { color: #b91c1c; }

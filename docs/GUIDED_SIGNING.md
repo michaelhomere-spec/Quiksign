@@ -347,6 +347,22 @@ as well as by email. Gmail-script Inbox only.
 - The script calls BlueKeys over the internet for this, so after the update
   Google asks you to allow external requests. It reports `v: 6`.
 
+### Copies and access codes
+
+- **Copies** (people who get the finished PDF and never sign: a CPA, a housing
+  authority): "Who signs next" has a **Copies** list; **+ Add someone who gets
+  a copy**. The email can carry them on a line of its own:
+  `Copies: Anderson CPA <cpa@example.com>, Union County HA <ha@example.com>`.
+  When everyone has signed, each gets one copy ("you do not need to sign
+  anything"), and the signing record says so. Status lists them.
+- **Access code** (optional, per signer): type it in the box under their email
+  and give it to them yourself (by phone, in person). Their link asks for it
+  before anything of the document is sent; their email says a code is needed
+  and never prints it. The script keeps only a salted fingerprint of the code.
+  Any case works; 4 to 20 letters, numbers or dashes. Five wrong tries lock
+  the link; **Remind now** sends it again and unlocks it.
+- Script `v: 8`.
+
 ### Tamper seal (free, self-made certificate)
 
 When everyone has signed, the finished PDF is sealed: a digital signature over
@@ -390,6 +406,7 @@ itself, the same way the app does, with a POST of `text/plain` JSON:
   "pdf": "<base64 PDF>",
   "next": [ { "key": "signer1", "name": "Tagesia Rhodes", "email": "t@example.com" },
             { "key": "signer2", "name": "Michael Homere", "email": "michael@example.com", "phone": "9735550123" } ],
+  "cc": [ { "name": "Anderson CPA", "email": "cpa@example.com" } ],
   "callback": { "url": "https://<system>/quicksign-webhook", "secret": "<shared secret>", "tag": "lease:<id>" } }
 ```
 

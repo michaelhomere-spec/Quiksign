@@ -30,6 +30,11 @@
  *     signature over the whole file, so Adobe Reader shows it as altered if anything changes
  *     afterwards. The key is made by this script, once, and stays in its own properties.
  *
+ *   - Copies and access codes (added 2026-12-26): people who only get the finished copy (they do
+ *     not sign), and a code a signer must type before their link opens the PDF (you give it to
+ *     them yourself; only a fingerprint of it is kept here). Five wrong tries lock the link
+ *     until you send a reminder.
+ *
  *   - Each of those documents keeps a signing record (who was sent it, opened it, signed or
  *     declined, when by Google's clock, the IP and device their browser reported, and a
  *     SHA-256 fingerprint of each version); it goes out with the finished copy. You can see
@@ -53,7 +58,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 7;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal (2026-12-26)
+const VERSION = 8;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -296,6 +301,14 @@ function signerList_(next) {
     const key = String(x.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
     const name = String(x.name || key || email).replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
     const out = { key: key, name: name, email: email };
+    // An access code the signer must type before the PDF opens (optional): kept only as a
+    // salted fingerprint, never the code itself.
+    const code = String(x && x.code || '').trim();
+    if (code) {
+      if (!/^[A-Za-z0-9-]{4,20}$/.test(code)) throw new Error('An access code is 4 to 20 letters or numbers: ' + name);
+      out.cs = newKey_().slice(0, 16);
+      out.ch = codeHash_(out.cs, code);
+    }
     // A mobile number to text the link to (optional): ten digits, a US number.
     const raw = String(x && x.phone || '').trim();
     if (raw) {
@@ -306,6 +319,31 @@ function signerList_(next) {
     }
     return out;
   });
+}
+
+function codeHash_(salt, code) { return sha_(Utilities.newBlob(salt + ':' + String(code).trim().toLowerCase()).getBytes()); }
+
+/** Copy-only people: they get the finished PDF and are never asked to sign. */
+function copyList_(cc) {
+  if (!Array.isArray(cc) || !cc.length) return [];
+  if (cc.length > MAX_SIGNERS) throw new Error('At most ' + MAX_SIGNERS + ' people get copies');
+  return cc.map(function (x) {
+    const email = String(x && x.email || '').trim();
+    if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Error('Not an email address for a copy: ' + email);
+    return { name: String(x.name || email).replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80), email: email };
+  });
+}
+
+/** A signer with an access code must give it: wrong five times locks the link until you remind them. */
+function checkCode_(d, code) {
+  const who = d.s[d.i];
+  if (!who || !who.ch) return true;
+  if (!String(code || '').trim()) return false;
+  if (codeHash_(who.cs, code) === who.ch) { if (d.tries) { d.tries = 0; saveDoc_(d); } return true; }
+  d.tries = (d.tries || 0) + 1;
+  if (d.tries >= 5) { d.locked = true; logEv_(d, { e: 'locked', i: d.i }); saveDoc_(d); throw new Error('Too many wrong codes. This link is locked: ask ' + d.by + ' to send it again'); }
+  saveDoc_(d);
+  throw new Error('That access code is not right (' + (5 - d.tries) + ' tries left)');
 }
 
 function addressOf_(text) {
@@ -380,6 +418,7 @@ function docByKey_(key) {
   if (d.status === 'void') throw new Error('This signing request was cancelled by ' + d.by);
   if (d.status === 'declined') throw new Error('This document was declined');
   if (d.status !== 'out' || d.key !== key) throw new Error('This signing link has been used or has expired');
+  if (d.locked) throw new Error('Too many wrong codes. This link is locked: ask ' + d.by + ' to send it again');
   if (Date.now() - d.sentAt > ROUTE_DAYS * 86400000) {
     props.deleteProperty('K:' + key);
     d.status = 'expired'; logEv_(d, { e: 'expired', i: d.i }); saveDoc_(d);
@@ -414,13 +453,14 @@ function askSigner_(d, bytes, reminder) {
     'Sign it here (it opens in your browser, no account needed):\n' + link + '\n\n' +
     'The link takes you to each place you need to sign. When you finish, the signed copy goes back ' +
     'automatically. The PDF is attached so you can read it first. If you do not want to sign, the ' +
-    'link also lets you decline and say why.\n\nThis link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
+    'link also lets you decline and say why.' + (who.ch ? '\n\nYou will need the access code ' + d.by + ' gave you to open it.' : '') + '\n\nThis link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
   const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
   const html = '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
     '<p>Hello ' + esc(who.name) + ',</p>' +
     '<p>' + esc(d.by) + (reminder ? ' is still waiting for you to sign <b>' : ' asks you to sign <b>') + esc(d.title) + '</b>.</p>' +
     '<p><a href="' + esc(link) + '" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Review and sign</a></p>' +
     '<p>It opens in your browser, no account needed. It takes you to each place you need to sign, and when you finish, the signed copy goes back automatically. The PDF is attached so you can read it first. If you do not want to sign, you can decline there and say why.</p>' +
+    (who.ch ? '<p><b>You will need the access code ' + esc(d.by) + ' gave you to open it.</b></p>' : '') +
     '<p style="color:#6b7280;font-size:13px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days.</p></div>';
   const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
   const sent = GmailApp.createDraft(who.email, subject, plain, { htmlBody: html, attachments: [blob] }).send();
@@ -526,7 +566,7 @@ function route_(body) {
       ref: newKey_().slice(0, 24), o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
       title: f ? cleanTitle_(f.msg.getSubject()) : cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
       by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || owner || 'Quick Sign',
-      owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb,
+      owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb, cc: copyList_(body.cc),
       fd: body.folder && body.folder.base ? { base: folderName_(body.folder.base), sub: body.folder.sub ? folderName_(body.folder.sub) : '', name: String(body.folder.name || '').replace(/[\\/]/g, '-').slice(0, 200) } : null
     };
     const c = client_(body);
@@ -551,13 +591,16 @@ function route_(body) {
 function publicLog_(d) {
   return d.log.map(function (x) {
     const who = x.i === undefined ? { name: d.by, email: d.owner } : d.s[x.i] || {};
-    return { e: x.e, at: x.at, name: who.name || '', email: who.email || '', ip: x.ip || '', ua: x.ua || '', h: x.h || '', reason: x.reason || '' };
+    const copy = x.e === 'copied' || x.e === 'notcopied';
+    return { e: x.e, at: x.at, name: copy ? x.nm || '' : who.name || '', email: copy ? x.to || '' : who.email || '', ip: x.ip || '', ua: x.ua || '', h: x.h || '', reason: x.reason || '' };
   });
 }
 
 /** A signer's link opened: the PDF as it stands, whose turn it is, and the record so far. */
 function signerGet_(key, p) {
   const d = docByKey_(key);
+  // An access code first: nothing of the document is shown until it is right.
+  if (!checkCode_(d, p.code)) return { needCode: true, by: d.by, title: d.title, step: d.i + 1, of: d.s.length };
   const c = client_(p);
   if (!d.log.some(function (x) { return x.e === 'opened' && x.i === d.i; })) {
     logEv_(d, { e: 'opened', i: d.i, ip: c.ip, ua: c.ua });
@@ -576,7 +619,7 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed' }[x.e] || x.e;
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
     return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
@@ -591,6 +634,7 @@ function signerDone_(body) {
   try {
     const key = String(body.t || '');
     const d = docByKey_(key);
+    if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
     let bytes = pdfBytes_(body.pdf);
     const props = PropertiesService.getScriptProperties();
     props.deleteProperty('K:' + key); // one use
@@ -639,6 +683,18 @@ function signerDone_(body) {
           'Everyone has signed "' + d.title + '". Your copy is attached.\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
       } catch (e) { /* the finished copy is on the original email either way */ }
     });
+    (d.cc || []).forEach(function (x) {
+      const a = addressOf_(x.email);
+      if (had[a]) return;
+      had[a] = true;
+      try {
+        GmailApp.sendEmail(x.email, 'Signed: ' + d.title,
+          'Hello ' + x.name + ',\n\nEveryone has signed "' + d.title + '". ' + d.by + ' asked for you to get a copy for your records; you do not need to sign anything. It is attached.\n\n' + record,
+          { attachments: [blob.copyBlob().setName(d.n)] });
+        logEv_(d, { e: 'copied', to: x.email, nm: x.name });
+      } catch (e) { logEv_(d, { e: 'notcopied', to: x.email, nm: x.name, reason: String(e && e.message || e).slice(0, 120) }); }
+    });
+    if ((d.cc || []).length) saveDoc_(d);
     callback_(d, 'completed', { sha256: hDone, name: d.n, pdf: Utilities.base64Encode(bytes), record: publicLog_(d) });
     return { done: true, by: d.by, signed: who.name, ref: d.ref };
   } finally {
@@ -672,6 +728,7 @@ function signerDecline_(body) {
   try {
     const key = String(body.t || '');
     const d = docByKey_(key);
+    if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
     PropertiesService.getScriptProperties().deleteProperty('K:' + key);
     const who = d.s[d.i];
     const reason = String(body.reason || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 500);
@@ -728,7 +785,9 @@ function summary_(d) {
     ref: d.ref, title: d.title, status: d.status, step: d.i + 1, of: d.s.length, at: d.at, last: d.last,
     signers: d.s.map(function (x, i) { return { name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened'), texted: at(i, 'texted'), phone: x.p ? x.p.slice(-4) : '' }; }),
     reason: dec ? dec.reason || '' : '', reminded: d.log.filter(function (x) { return x.e === 'reminded'; }).length,
-    reminders: d.reminders !== false
+    reminders: d.reminders !== false,
+    cc: (d.cc || []).map(function (x) { return { name: x.name, email: x.email }; }),
+    locked: !!d.locked
   };
 }
 
@@ -745,7 +804,8 @@ function remind_(body) {
   try {
     const d = loadDoc_(body.ref);
     if (d.status !== 'out') throw new Error('It is not waiting on anyone');
-    if (Date.now() - d.sentAt < 3600000) throw new Error('They were sent it less than an hour ago');
+    if (Date.now() - d.sentAt < 3600000 && !d.locked) throw new Error('They were sent it less than an hour ago');
+    d.locked = false; d.tries = 0; // sending it again unlocks a link locked by wrong codes
     askSigner_(d, currentPdf_(d), true);
     d.rem = (d.rem || 0) + 1;
     saveDoc_(d);
