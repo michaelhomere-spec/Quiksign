@@ -178,11 +178,32 @@ What happens:
 5. After the last signer, the finished PDF (every signature in one file, named
    `<file>-signed.pdf`) is sent as the **reply on the original email thread**,
    with the text "Everyone has signed. The signed copy is attached.", and each
-   signer gets a copy by email.
+   signer gets **one** copy by email. No one gets two: a signer whose address
+   is the first signer's own, or the address the reply goes to, or listed
+   twice, gets no extra copy.
 
 Each link works for one person, **once**, for **30 days**. A used or expired
 link says so and opens nothing. The original email leaves the Inbox when it is
 sent on (it is labelled `QuickSign-Done`).
+
+### Setting the signers in the app (any PDF)
+
+The sender can also set everything on the phone, for a PDF from anywhere (the
+Inbox, Share, a scan, Open a PDF), with no field names prepared:
+
+1. **Tools → Signers & order**: add each person (name and email). They sign in
+   the order listed; **↑ / ↓** change it, **✕** removes someone.
+2. Under each person, **Sign / Initial / Date** drops a spot for them on the
+   page on screen; drag it into place (and **⤡** to resize). Spots become that
+   person's fields in the copy sent to them, so their link guides them there.
+   Someone with no spot marked signs wherever they choose.
+3. **✉ Send** (or **✓ Complete** for an Inbox PDF) asks "Who signs next" with
+   that order, and sends it on.
+
+For an Inbox PDF the finished copy goes back on its email thread, as above.
+For a PDF from anywhere else there is no thread: the finished copy is emailed
+to the sender and to each signer, once each. Signers set in the app are kept
+with the document, ahead of any `Signers:` line or field prefixes.
 
 **To file the finished copy**, look on the original thread for a reply with
 "Everyone has signed" and a PDF attached. A reply with only "Signed and

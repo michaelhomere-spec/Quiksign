@@ -17,8 +17,8 @@
  *     send the same PDF to the next signer. They get an email from you with a link; it opens
  *     Quick Sign in their browser (no account, no app), they sign their fields, and it comes
  *     back here. After the last signer, the finished PDF is sent as the reply on the email
- *     the PDF came in on, and each signer gets a copy. Each link works for one signer, once,
- *     for 30 days.
+ *     the PDF came in on (or to you, for a PDF that came from somewhere else), and each
+ *     signer gets one copy. Each link works for one signer, once, for 30 days.
  *
  * Updating an existing script (keeps the same Web app URL, so the app stays connected):
  *   paste this file over the old code and Save, then Deploy -> Manage deployments ->
@@ -264,6 +264,11 @@ function signerList_(next) {
   });
 }
 
+function addressOf_(text) {
+  const m = String(text || '').match(/<([^>]+)>/);
+  return (m ? m[1] : String(text || '')).trim().toLowerCase();
+}
+
 function newKey_() {
   return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
 }
@@ -338,12 +343,14 @@ function forgetOldRoutes_() {
   });
 }
 
-/** You finished your fields: send the PDF to the first of the next signers. */
+/** You finished your fields: send the PDF to the first of the next signers. A PDF from the
+ *  Inbox names its email (id); one from anywhere else (shared, scanned, opened) has none,
+ *  and its finished copy comes to you instead of a reply. */
 function route_(body) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const f = find_(body.id);
+    const f = body.id ? find_(body.id) : null;
     const next = signerList_(body.next);
     const cache = CacheService.getScriptCache();
     const sendKey = body.key ? 'route:' + String(body.key).slice(0, 200) : '';
@@ -351,8 +358,8 @@ function route_(body) {
     forgetOldRoutes_();
     const bytes = pdfBytes_(body.pdf);
     const state = {
-      o: String(body.id), base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
-      title: cleanTitle_(f.msg.getSubject()),
+      o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
+      title: f ? cleanTitle_(f.msg.getSubject()) : cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
       by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || String(Session.getEffectiveUser().getEmail() || 'Quick Sign'),
       s: next, i: 0, at: Date.now()
     };
@@ -360,8 +367,10 @@ function route_(body) {
     state.m = askSigner_(state, key, bytes);
     saveRoute_(key, state);
     if (sendKey) cache.put(sendKey, '1', 21600);
-    f.msg.getThread().addLabel(doneLabel_());
-    markDone_(String(body.id));
+    if (f) {
+      f.msg.getThread().addLabel(doneLabel_());
+      markDone_(String(body.id));
+    }
     return { to: next[0].email, name: next[0].name, waiting: next.length };
   } finally {
     lock.releaseLock();
@@ -401,11 +410,24 @@ function signerDone_(body) {
       return { next: state.s[state.i].name, by: state.by, signed: who.name };
     }
     const blob = Utilities.newBlob(bytes, 'application/pdf', state.n);
-    const f = find_(state.o);
-    f.msg.reply(FINAL_TEXT, { attachments: [blob] });
-    f.msg.getThread().addLabel(doneLabel_());
-    // Each signer gets the finished copy too, in an email of its own.
+    // One copy each, never two (his words, 2026-12-26: "only one though not 2 duplicates"):
+    // the reply on the email it came in on (or, for a PDF from anywhere else, a copy to you),
+    // then each signer whose address has not had one already.
+    const owner = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+    const had = {};
+    had[owner] = true;
+    if (state.o) {
+      const f = find_(state.o);
+      f.msg.reply(FINAL_TEXT, { attachments: [blob] });
+      f.msg.getThread().addLabel(doneLabel_());
+      had[addressOf_(f.msg.getReplyTo() || f.msg.getFrom())] = true;
+    } else if (owner) {
+      GmailApp.sendEmail(owner, 'Signed: ' + state.title, FINAL_TEXT, { attachments: [blob.copyBlob().setName(state.n)] });
+    }
     state.s.forEach(function (x) {
+      const a = addressOf_(x.email);
+      if (had[a]) return;
+      had[a] = true;
       try {
         GmailApp.sendEmail(x.email, 'Signed: ' + state.title,
           'Everyone has signed "' + state.title + '". Your copy is attached.', { attachments: [blob.copyBlob().setName(state.n)] });

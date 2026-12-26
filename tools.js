@@ -82,6 +82,9 @@
         ['⬛', 'Redact', () => { QS.placeMark('redact'); toast('Black box: the words under it are removed when you export', 4000); }],
         ['▦', 'Blur', () => { QS.placeMark('blur'); toast('Blur: that part is pixelated when you export', 4000); }]
       ]),
+      toolGroup('Signing', [
+        ['👥', 'Signers & order', () => QS.hooks.openSigners && QS.hooks.openSigners()]
+      ]),
       toolGroup('Pages', [
         ['✨', 'Scan look', openLook],
         ['📑', 'Organize pages', () => openOrganize(false)],
