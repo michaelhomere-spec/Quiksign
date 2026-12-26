@@ -230,11 +230,65 @@ For a PDF from anywhere else there is no thread: the finished copy is emailed
 to the sender and to each signer, once each. Signers set in the app are kept
 with the document, ahead of any `Signers:` line or field prefixes.
 
+### The signing record and certificate
+
+Every document sent on keeps a signing record in the sender's Gmail script:
+who was sent it, opened it, signed or declined, when (Google's clock), the IP
+address and device each signer's browser reported (the IP is looked up at
+ipify.org by the browser, because Google's script cannot see it), and a
+SHA-256 fingerprint of each version.
+
+- The finished PDF ends with a **Signing certificate** page: the sender and
+  each signer with their email, when they were sent it, opened it and signed,
+  their IP and device, and the original document's SHA-256. (The last
+  signature is timed from that signer's device, as it was sent.)
+- The finished-copy emails carry the whole record as text, including the
+  finished file's own SHA-256, so the file can be checked later.
+
+### Decline, cancel, reminders, and where each one stands
+
+- **Decline**: a signer's page has a **Decline** button; they can say why. The
+  sender is told (on the original thread, or by email), the link stops working,
+  and the document shows as declined.
+- **Out for signing** on the sender's home screen lists each document sent on:
+  waiting for whom (and whether they opened it), signed by everyone, declined,
+  cancelled or expired. Tapping one shows each signer, with **Remind now**
+  (at most once an hour) and **Cancel this request** (the link stops working
+  and the person it waits on is told).
+- **Reminders** go by themselves: after 2 days without signing, the same link
+  again, at most 3 times. The script sets itself a 12-hourly timer the first
+  time it sends a PDF on (Google asks to allow it when the script is deployed).
+
+### Starting a request from another system (BlueKeys)
+
+A system that holds the script's address and private key can start a request
+itself, the same way the app does, with a POST of `text/plain` JSON:
+
+```json
+{ "token": "<the script's private key>", "action": "route",
+  "title": "Lease - 169 Thomas St Unit 3L.pdf", "name": "lease_agreement-signed.pdf",
+  "url": "<the script's Web app URL>", "by": "Sotrel Management",
+  "pdf": "<base64 PDF>",
+  "next": [ { "key": "signer1", "name": "Tagesia Rhodes", "email": "t@example.com" },
+            { "key": "signer2", "name": "Michael Homere", "email": "michael@example.com" } ],
+  "callback": { "url": "https://<system>/quicksign-webhook", "secret": "<shared secret>", "tag": "lease:<id>" } }
+```
+
+It answers `{ "ok": true, "ref": "<reference>" }`. The PDF may carry SignWell
+tags (section 1) or `<name>_sig_1` fields. If `callback` is given, the script
+POSTs JSON to it, with the header `X-QuickSign-Secret`, on each `signed`,
+`declined`, `void` and `completed` event: `{ ref, event, title, status, at,
+tag, signer, reason, sha256 }`, and on `completed` also `pdf` (base64, with the
+certificate page) and `record`. `{ "action": "status", "refs": [...] }`,
+`"void"` and `"remind"` (with `ref`) work the same way. With no Inbox email to
+reply to, the finished copy goes to the script owner's Gmail and to each signer.
+
 **To file the finished copy**, look on the original thread for a reply with
 "Everyone has signed" and a PDF attached. A reply with only "Signed and
 completed in Quick Sign" means it was sent back without the other signers.
 
 The Gmail script needs the version from 2026-12-26 for this (it answers `ping`
-with `v: 3`). An older script refuses, nothing is sent, and Settings → Gmail
+with `v: 4`; `v: 3` sends to other signers without the record, decline,
+cancel, status or reminders). An older script refuses, nothing is sent, and Settings → Gmail
 Inbox shows how to update it.
 

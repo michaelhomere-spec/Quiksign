@@ -328,3 +328,8 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .signers-sheet .signer-spots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .signers-sheet input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
 .signers-sheet .signer-add { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
+
+.sign-banner { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 8px 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; color: #1e3a8a; font-size: 13.5px; }
+.sign-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sign-banner button { flex: none; }
+.out-sheet .out-signer { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; min-width: 0; overflow-wrap: anywhere; }

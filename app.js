@@ -255,6 +255,7 @@
     $('trashCount').textContent = trashCount;
     $('emptyHome').hidden = !!live.length;
     refreshInboxCount();
+    refreshOut(live);
   }
   $('recentMore').onclick = () => { showAllRecent = !showAllRecent; refreshHome(); };
 
@@ -645,6 +646,7 @@
       }
       await setupGuide();
       refreshCompleteBtn();
+      if (docSign) signBanner();
     } catch (err) {
       console.error(err);
       toast('Could not open this PDF'); show('home');
@@ -1948,11 +1950,12 @@
       busy(route ? `Sending to ${route.next[0].name}…` : 'Sending back…');
       out = await buildPdf(route ? { slots: true } : {});
       const body = route
-        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })) }
+        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })), ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key };
+      let ref = '';
       try {
         const j = await apiPost(body);
-        to = j.to || to;
+        to = j.to || to; ref = j.ref || '';
       } catch (e) {
         // An older script cannot send to other signers: nothing went, and Settings says how.
         if (route && /unknown action/i.test(String(e.message))) {
@@ -1967,7 +1970,7 @@
         if (!gone) throw Object.assign(e, { unsure: !known });
       }
       if (route) {
-        await saveNow({ completed: Date.now(), exported: Date.now(), routed: { to: route.next.map((x) => x.name), at: Date.now() } });
+        await saveNow({ completed: Date.now(), exported: Date.now(), routed: { to: route.next.map((x) => x.name), at: Date.now(), ref, title: inbox ? itemTitle(inbox) : baseName() } });
         const rest = route.next.length > 1 ? ` then ${route.next.slice(1).map((x) => x.name).join(', ')}` : '';
         busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.'), 8000);
         closeEditor();
@@ -2143,14 +2146,20 @@
     const sign = docSign;
     const rec = await getRecord().catch(() => null);
     if (rec && rec.completed) { toast(`You already sent this back on ${when(rec.completed)}.`, 5000); return; }
+    if (rec && rec.declined) { toast('You declined this one.', 5000); return; }
     const left = guide ? guide.fields.filter((f) => !fieldDone(f)).length : 0;
     if (left && !confirm(`${left} of your fields ${left === 1 ? 'is' : 'are'} still empty. Send it back anyway?`)) return;
     if (!left && !confirm(`Send your signed copy back to ${sign.by}?`)) return;
     busy('Sending back…');
-    const out = await buildPdf();
+    const me = await clientInfo();
+    let out = await buildPdf();
+    // The last signature: the signing certificate goes on as the last page.
+    if (sign.step >= sign.of && sign.log) {
+      try { out = await addCertificate(out, sign, me); } catch (e) { console.warn('Quick Sign: no certificate page', e); }
+    }
     let j = null;
     try {
-      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out) }) });
+      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua }) });
       j = await res.json();
     } catch (e) {
       // No answer: once it went, the link is used up.
@@ -2167,6 +2176,199 @@
       : j.next ? `Done. ${j.next} signs next. You get a copy by email when everyone has signed.`
         : `Done. Sent back to ${sign.by}.`, 9000);
     closeEditor();
+  }
+
+  // What a signer's browser says about itself, for the signing record: its IP address (looked
+  // up at ipify.org; Google's script cannot see it) and its device. Nothing else.
+  let clientCache = null;
+  async function clientInfo() {
+    if (clientCache) return clientCache;
+    let ip = '';
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 2500);
+      const j = await (await fetch('https://api.ipify.org?format=json', { signal: ctl.signal, cache: 'no-store' })).json();
+      clearTimeout(t);
+      ip = /^[0-9a-fA-F:.]{3,45}$/.test(String(j.ip || '')) ? String(j.ip) : '';
+    } catch (e) { /* not available */ }
+    clientCache = { ip, ua: String(navigator.userAgent || '').slice(0, 100) };
+    return clientCache;
+  }
+  function deviceOf(ua) {
+    const u = String(ua || '');
+    const br = /Edg\/(\d+)/.test(u) ? 'Edge ' + RegExp.$1 : /Chrome\/(\d+)/.test(u) ? 'Chrome ' + RegExp.$1 : /Firefox\/(\d+)/.test(u) ? 'Firefox ' + RegExp.$1 : /Version\/(\d+)[^ ]* .*Safari/.test(u) ? 'Safari ' + RegExp.$1 : '';
+    const os = /Android ([\d.]+)/.test(u) ? 'Android ' + RegExp.$1 : /iPhone OS ([\d_]+)/.test(u) ? 'iOS ' + RegExp.$1.replace(/_/g, '.') : /Windows NT/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'macOS' : /Linux/.test(u) ? 'Linux' : '';
+    return [br, os].filter(Boolean).join(' on ') || (u ? u.slice(0, 40) : '');
+  }
+  const utc = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '');
+
+  // The signing certificate (2026-12-26, SignWell parity): a last page listing everyone who
+  // signed, their email, when they were sent it, opened it and signed, the IP and device their
+  // browser reported, and the original document's SHA-256. The times come from the sender's
+  // Gmail script (Google's clock); the last signature is timed from this device, and the
+  // finished file's own SHA-256 goes out in the email with it.
+  async function addCertificate(bytes, sign, me) {
+    const { PDFDocument, StandardFonts, rgb } = PDFLib;
+    const doc = await PDFDocument.load(bytes);
+    const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    let page = doc.addPage([612, 792]);
+    let y = 744;
+    const ink = rgb(0.12, 0.14, 0.2), grey = rgb(0.4, 0.45, 0.52);
+    const wrap = (text, f, size, width) => {
+      const out = []; let line = '';
+      for (const w of safeText(text).split(/\s+/)) {
+        const t = line ? line + ' ' + w : w;
+        if (f.widthOfTextAtSize(t, size) > width && line) { out.push(line); line = w; } else line = t;
+      }
+      if (line) out.push(line);
+      return out;
+    };
+    const say = (text, { size = 10, f = font, color = ink, x = 54, width = 504, gap = 3 } = {}) => {
+      for (const l of wrap(text, f, size, width)) {
+        if (y < 60) { page = doc.addPage([612, 792]); y = 744; }
+        page.drawText(l, { x, y, size, font: f, color }); y -= size + gap;
+      }
+    };
+    const log = sign.log || [];
+    const firstSent = log.find((x) => x.e === 'sent');
+    say('Signing certificate', { size: 18, f: bold });
+    y -= 4;
+    say(`Document: ${sign.title || ''}`, { f: bold });
+    say(`Reference: ${sign.ref || ''}   ·   Pages before this one: ${doc.getPageCount() - 1}`, { color: grey });
+    if (firstSent && firstSent.h) say(`Original document fingerprint (SHA-256): ${firstSent.h}`, { size: 8.5, color: grey });
+    y -= 8;
+    const started = log.find((x) => x.e === 'started');
+    const parties = [];
+    if (started) parties.push({ role: 'Sender', name: started.name, email: started.email, rows: [['Sent it for signing', started.at, started.ip, started.ua]] });
+    (sign.signers || []).forEach((s, i) => {
+      const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'signed' || x.e === 'reminded'));
+      const email = (mine.find((x) => x.email) || {}).email || (i === sign.step - 1 ? sign.email : '');
+      const rows = mine.filter((x) => x.e !== 'reminded').map((x) => [{ sent: 'Sent the link', opened: 'Opened it', signed: 'Signed' }[x.e], x.at, x.ip, x.ua]);
+      if (i === sign.step - 1) rows.push(['Signed (time from their device)', Date.now(), me.ip, me.ua]);
+      parties.push({ role: `Signer ${i + 1}`, name: s.name, email, rows });
+    });
+    for (const pt of parties) {
+      if (y < 120) { page = doc.addPage([612, 792]); y = 744; }
+      page.drawLine({ start: { x: 54, y: y + 6 }, end: { x: 558, y: y + 6 }, thickness: 0.6, color: rgb(0.85, 0.87, 0.9) });
+      y -= 6;
+      say(`${pt.role}: ${pt.name}${pt.email ? ' <' + pt.email + '>' : ''}`, { f: bold, size: 11 });
+      for (const [what, at, ip, ua] of pt.rows) {
+        say(`${what}: ${utc(at)}${ip ? '   ·   IP ' + ip : ''}${ua ? '   ·   ' + deviceOf(ua) : ''}`, { size: 9.5, x: 66, width: 492 });
+      }
+      y -= 6;
+    }
+    y -= 6;
+    say('Times are recorded by the sender\'s Gmail script on Google\'s clock, except the last signature, timed from the signer\'s device as it was sent. IP addresses were looked up by each signer\'s browser. The finished file\'s own fingerprint (SHA-256) is in the email it comes with. Made by Quick Sign.', { size: 8.5, color: grey });
+    return doc.save();
+  }
+
+  // On a signing link: who asked, which step, and a way to say no.
+  function signBanner() {
+    const old = $('pages').querySelector('.sign-banner'); if (old) old.remove();
+    const b = el('div', 'sign-banner');
+    b.append(el('span', 'sign-banner-text', `${docSign.by} asks you to sign${docSign.of > 1 ? ` · signer ${docSign.step} of ${docSign.of}` : ''}`));
+    b.append(btn('Decline', declineAsSigner, 'small ghost'));
+    $('pages').prepend(b);
+  }
+  async function declineAsSigner() {
+    const sign = docSign;
+    if (!sign || completing) return;
+    const rec = await getRecord().catch(() => null);
+    if (rec && (rec.completed || rec.declined)) { toast(rec.declined ? 'You already declined this.' : `You already signed and sent this back on ${when(rec.completed)}.`, 5000); return; }
+    const reason = prompt(`Why are you declining? ${sign.by} will see what you write (you can leave it blank).`, '');
+    if (reason === null) return;
+    if (!confirm(`Decline to sign ${sign.title}? ${sign.by} will be told, and this link will stop working.`)) return;
+    completing = true;
+    busy('Telling ' + sign.by + '…');
+    try {
+      const me = await clientInfo();
+      const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdecline', t: sign.key, reason: reason.trim().slice(0, 500), ip: me.ip, ua: me.ua }) })).json();
+      if (!j.ok) throw new Error(j.error || 'it was refused');
+      await saveNow({ declined: Date.now() });
+      busy(''); toast(`You declined. ${sign.by} has been told.`, 7000);
+      closeEditor();
+    } catch (e) { busy(''); toast('Could not decline: ' + e.message, 7000); }
+    finally { completing = false; }
+  }
+
+  // Out for signing (2026-12-26): where each document you sent on stands, asked of your Gmail
+  // script (status), with Remind and Cancel. A finished one stays a week, then leaves the list.
+  let outCache = { at: 0, docs: {} };
+  async function refreshOut(live) {
+    const wrap = $('outWrap'), list = $('outList');
+    const docs = (live || []).filter((d) => d.routed && d.routed.ref && !d.routed.hide);
+    if (!docs.length || !canRoute()) { wrap.hidden = true; return; }
+    if (Date.now() - outCache.at > 60000) {
+      try {
+        const j = await apiPost({ action: 'status', refs: docs.map((d) => d.routed.ref) });
+        outCache = { at: Date.now(), docs: Object.fromEntries((j.docs || []).map((x) => [x.ref, x])) };
+      } catch (e) { outCache = { at: Date.now(), docs: {}, error: e.message }; }
+    }
+    const shown = docs.filter((d) => {
+      const s = outCache.docs[d.routed.ref];
+      return !(s && s.status !== 'out' && Date.now() - (s.last || 0) > 7 * 86400000);
+    });
+    list.innerHTML = '';
+    wrap.hidden = !shown.length;
+    for (const d of shown.slice(0, 8)) {
+      const s = outCache.docs[d.routed.ref];
+      const row = el('div', 'drow');
+      const main = el('button', 'row-main');
+      const text = el('span', 'row-text');
+      const meta = el('small');
+      const [label, cls] = outLabel(s, d);
+      meta.append(el('span', 'pill ' + cls, label));
+      text.append(el('b', null, d.routed.title || d.name), meta);
+      main.append(icon('mail', 'row-ic'), text);
+      main.onclick = () => openOutDoc(d, s);
+      row.append(main);
+      list.append(row);
+    }
+  }
+  function outLabel(s, d) {
+    if (!s) return [outCache.error && /unknown action/i.test(outCache.error) ? 'Sent (update your script for its status)' : `Sent to ${(d.routed.to || [])[0] || 'the next signer'}`, 'gray'];
+    if (s.status === 'done') return ['Signed by everyone', 'green'];
+    if (s.status === 'declined') { const x = s.signers.find((y) => y.state === 'declined'); return [`Declined by ${x ? x.name : 'a signer'}`, 'orange']; }
+    if (s.status === 'void') return ['Cancelled', 'gray'];
+    if (s.status === 'expired') return ['Expired', 'gray'];
+    if (s.status === 'gone') return ['No longer tracked', 'gray'];
+    const cur = s.signers[s.step - 1] || {};
+    return [`Waiting for ${cur.name}${s.of > 1 ? ` (${s.step} of ${s.of})` : ''}${cur.state === 'opened' ? ' · opened' : ''}`, 'blue'];
+  }
+  function openOutDoc(d, s) {
+    const wrap = el('div', 'sheet route-sheet out-sheet');
+    const cardEl = el('div', 'sheet-card');
+    const close = () => wrap.remove();
+    cardEl.append(el('p', null, d.routed.title || d.name));
+    if (!s) cardEl.append(el('p', 'muted small route-note', outLabel(s, d)[0]));
+    else {
+      s.signers.forEach((x, i) => {
+        const r = el('div', 'out-signer');
+        const st = x.state === 'signed' ? `✓ Signed ${utc(x.signed)}` : x.state === 'declined' ? `✕ Declined${s.reason ? ': "' + s.reason + '"' : ''}`
+          : x.state === 'opened' ? `Opened ${utc(x.opened)}, not signed yet` : x.state === 'sent' ? 'Sent the link, not opened yet' : 'Waiting for the signers before';
+        r.append(el('b', null, `${i + 1}. ${x.name}`), el('span', 'muted small', x.email), el('span', 'small', st));
+        cardEl.append(r);
+      });
+      if (s.status === 'done') cardEl.append(el('p', 'muted small route-note', 'Everyone has signed. The finished copy and its signing record went out by email.'));
+      if (s.status === 'out' && s.reminders === false) cardEl.append(el('p', 'muted small route-note', 'Automatic reminders are off: your Gmail script could not set its timer. Remind by hand below.'));
+    }
+    const col = el('div', 'col');
+    if (s && s.status === 'out') {
+      col.append(btn('Remind now', async () => {
+        try { const j = await apiPost({ action: 'remind', ref: d.routed.ref }); toast(`Reminder sent to ${j.name}`); outCache.at = 0; close(); refreshHome(); }
+        catch (e) { toast('Could not remind: ' + e.message, 6000); }
+      }, 'primary big'));
+      col.append(btn('Cancel this request', async () => {
+        if (!confirm(`Cancel the request to sign ${d.routed.title || d.name}? The link stops working and the person it is waiting on is told.`)) return;
+        try { await apiPost({ action: 'void', ref: d.routed.ref }); toast('Cancelled'); outCache.at = 0; close(); refreshHome(); }
+        catch (e) { toast('Could not cancel: ' + e.message, 6000); }
+      }, 'big'));
+    }
+    col.append(btn('Open my copy', () => { close(); resumeDoc(d.id); }, 'big'));
+    col.append(btn('Remove from this list', async () => { await QS.patchDoc(d.id, { routed: { ...d.routed, hide: true } }); close(); refreshHome(); }, 'ghost'));
+    col.append(btn('Close', close, 'ghost'));
+    cardEl.append(col); wrap.append(cardEl);
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    document.body.append(wrap);
   }
 
   // A signing link (from an email the Gmail script sent): #sign=<script>~<key>. It opens the
@@ -2190,12 +2392,14 @@
     } catch (e) { /* open it from the link */ }
     busy('Opening the document…');
     let j;
-    try { j = await (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key }))).json(); }
+    const me = await clientInfo();
+    try { j = await (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key, ip: me.ip, ua: me.ua }))).json(); }
     catch (e) { busy(''); toast('Could not open the document. Check your connection and open the link again.', 9000); return; }
     busy('');
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
-      title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [] };
+      title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [] };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
