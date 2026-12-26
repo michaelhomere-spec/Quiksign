@@ -1021,17 +1021,20 @@ function time_(d) {
 }
 
 // ---- RSA, in BigInt ----
+// Never BigInt literals (1n): Apps Script's save check rejects them ("Unexpected token ILLEGAL",
+// his first paste, 2026-12-26). BigInt() itself runs fine in its V8 runtime.
+const B0_ = BigInt(0), B1_ = BigInt(1), B2_ = BigInt(2), B4_ = BigInt(4), B65537_ = BigInt(65537);
 function bytesBig_(b) { let h = ''; for (let i = 0; i < b.length; i++) h += ('0' + b[i].toString(16)).slice(-2); return BigInt('0x' + (h || '0')); }
 function modPow_(base, exp, m) {
-  let r = 1n; base %= m;
-  while (exp > 0n) { if (exp & 1n) r = (r * base) % m; exp >>= 1n; if (exp) base = (base * base) % m; }
+  let r = B1_; base %= m;
+  while (exp > B0_) { if (exp & B1_) r = (r * base) % m; exp >>= B1_; if (exp) base = (base * base) % m; }
   return r;
 }
 function modInv_(a, m) {
-  let t = 0n, nt = 1n, r = m, nr = ((a % m) + m) % m;
-  while (nr !== 0n) { const q = r / nr; [t, nt] = [nt, t - q * nt]; [r, nr] = [nr, r - q * nr]; }
-  if (r !== 1n) throw new Error('no inverse');
-  return t < 0n ? t + m : t;
+  let t = B0_, nt = B1_, r = m, nr = ((a % m) + m) % m;
+  while (nr !== B0_) { const q = r / nr; [t, nt] = [nt, t - q * nt]; [r, nr] = [nr, r - q * nr]; }
+  if (r !== B1_) throw new Error('no inverse');
+  return t < B0_ ? t + m : t;
 }
 // Random bytes from Google's UUIDs (Java's SecureRandom), hashed.
 function randomBytes_(n) {
@@ -1045,14 +1048,14 @@ function randomBytes_(n) {
 }
 const SMALL_PRIMES_ = (function () { const out = []; for (let n = 3; n < 2000; n += 2) { let p = true; for (let d = 3; d * d <= n; d += 2) if (n % d === 0) { p = false; break; } if (p) out.push(BigInt(n)); } return out; })();
 function probablePrime_(n, rounds) {
-  for (const p of SMALL_PRIMES_) { if (n === p) return true; if (n % p === 0n) return false; }
-  let d = n - 1n, s = 0; while ((d & 1n) === 0n) { d >>= 1n; s++; }
+  for (const p of SMALL_PRIMES_) { if (n === p) return true; if (n % p === B0_) return false; }
+  let d = n - B1_, s = 0; while ((d & B1_) === B0_) { d >>= B1_; s++; }
   for (let k = 0; k < rounds; k++) {
-    const a = 2n + bytesBig_(randomBytes_(64)) % (n - 4n);
+    const a = B2_ + bytesBig_(randomBytes_(64)) % (n - B4_);
     let x = modPow_(a, d, n);
-    if (x === 1n || x === n - 1n) continue;
+    if (x === B1_ || x === n - B1_) continue;
     let ok = false;
-    for (let r = 1; r < s; r++) { x = (x * x) % n; if (x === n - 1n) { ok = true; break; } }
+    for (let r = 1; r < s; r++) { x = (x * x) % n; if (x === n - B1_) { ok = true; break; } }
     if (!ok) return false;
   }
   return true;
@@ -1062,21 +1065,21 @@ function randomPrime_(bits) {
     const b = randomBytes_(bits / 8);
     b[0] |= 0xc0; b[b.length - 1] |= 1; // top two bits set (n has the full length), odd
     let c = bytesBig_(b);
-    for (let step = 0; step < 4000; step++, c += 2n) {
-      if ((c - 1n) % 65537n === 0n) continue;
+    for (let step = 0; step < 4000; step++, c += B2_) {
+      if ((c - B1_) % B65537_ === B0_) continue;
       if (probablePrime_(c, 8)) return c;
     }
   }
 }
 function newRsaKey_() {
-  const e = 65537n;
+  const e = B65537_;
   for (;;) {
     const p = randomPrime_(1024), q = randomPrime_(1024);
     if (p === q) continue;
     const n = p * q;
-    const phi = (p - 1n) * (q - 1n);
+    const phi = (p - B1_) * (q - B1_);
     const d = modInv_(e, phi);
-    return { n: n, e: e, d: d, p: p, q: q, dp: d % (p - 1n), dq: d % (q - 1n), qi: modInv_(q, p) };
+    return { n: n, e: e, d: d, p: p, q: q, dp: d % (p - B1_), dq: d % (q - B1_), qi: modInv_(q, p) };
   }
 }
 // RSASSA-PKCS1-v1_5 with SHA-256, signed with the private key (CRT) and checked with the public one.
@@ -1086,7 +1089,7 @@ function rsaSign_(key, messageBytes) {
   const pad = [0, 1]; while (pad.length < k - digestInfo.length - 1) pad.push(255); pad.push(0);
   const m = bytesBig_(pad.concat(digestInfo));
   const m1 = modPow_(m, key.dp, key.p), m2 = modPow_(m, key.dq, key.q);
-  let h = (key.qi * (m1 - m2)) % key.p; if (h < 0n) h += key.p;
+  let h = (key.qi * (m1 - m2)) % key.p; if (h < B0_) h += key.p;
   const s = m2 + h * key.q;
   if (modPow_(s, key.e, key.n) !== m) throw new Error('the seal did not check out');
   const out = bigBytes_(s); while (out.length < k) out.unshift(0);

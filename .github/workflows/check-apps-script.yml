@@ -1,0 +1,29 @@
+# The Gmail script must save in Apps Script, whose check reads code like esprima 4
+# (ES2017): a BigInt literal (1n) was refused there as "Unexpected token ILLEGAL"
+# on 2026-12-26 while Node ran it happily. This fails the build on anything esprima
+# cannot read.
+name: Check the Gmail script parses for Apps Script
+on:
+  push:
+    paths: ['apps-script/**', '.github/workflows/check-apps-script.yml']
+  pull_request:
+    paths: ['apps-script/**', '.github/workflows/check-apps-script.yml']
+  workflow_dispatch:
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-save esprima@4.0.1
+      - run: |
+          node -e '
+            const fs = require("fs"), esprima = require("esprima");
+            let bad = 0;
+            for (const f of fs.readdirSync("apps-script").filter((n) => n.endsWith(".gs"))) {
+              try { esprima.parseScript(fs.readFileSync("apps-script/" + f, "utf8")); console.log("ok", f); }
+              catch (e) { bad++; console.log("::error file=apps-script/" + f + ",line=" + (e.lineNumber || 1) + "::Apps Script will refuse to save this: " + e.description); }
+            }
+            process.exit(bad ? 1 : 0);'
