@@ -67,6 +67,8 @@ An assistant (or anyone) emails a PDF to your Gmail with **QuickSign** in the su
 
 **Text links** (2026-12-26): with the code from BlueKeys pasted in Settings → Text signing links, a signer given a mobile number also gets their signing link by text from the BlueKeys number (about 2 cents a text). [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#signing-links-by-text-message-through-bluekeys).
 
+**In-person signing** (2026-12-26): hand your phone to a signer; they sign their own places with their own signature (never kept on your phone), and the record says they signed in person. [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#in-person-signing-hand-over-the-phone).
+
 **Copies and access codes** (2026-12-26): people who only get the finished copy (a CPA, a housing authority), and a code a signer must type before their link opens (you give it to them; only a fingerprint is kept). [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#copies-and-access-codes).
 
 **Tamper seal** (2026-12-26, free): when everyone has signed, the Gmail script seals the finished PDF with a digital signature over the whole file (its own key, kept in its own properties), so Adobe Reader shows it as altered if anything changes afterwards. [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#tamper-seal-free-self-made-certificate).

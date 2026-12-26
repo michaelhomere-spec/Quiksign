@@ -347,6 +347,19 @@ as well as by email. Gmail-script Inbox only.
 - The script calls BlueKeys over the internet for this, so after the update
   Google asks you to allow external requests. It reports `v: 6`.
 
+### In-person signing (hand over the phone)
+
+On "Who signs next" (or Tools → Signers & order), each signer has **They are
+here: sign in person on this phone**. Quick Sign switches to that person's
+places to sign (yellow), with a bar saying who is signing. What they draw fills
+this document only and is never kept among the phone's signatures. **Done,
+hand it back** returns the phone; the document records who signed, when, the
+IP the phone reports and the device. They are not asked again: Send goes on to
+the next signer (the signing record says "signed in person, on the sender's
+phone", and the certificate page lists them), and Complete on an Inbox
+document says so in the reply. **Cancel** takes off what they put on. Script
+`v: 9` for the record; the signing itself works with no script.
+
 ### Copies and access codes
 
 - **Copies** (people who get the finished PDF and never sign: a CPA, a housing

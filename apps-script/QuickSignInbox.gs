@@ -58,7 +58,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 8;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes (2026-12-26)
+const VERSION = 9;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -267,7 +267,10 @@ function complete_(body) {
       sealNote = tmp.log.length && tmp.log[0].e === 'sealed' ? '\n\nSealed: the file carries a digital signature, so any change after signing shows. SHA-256 ' + sha_(pdf) : '';
     }
     const blob = Utilities.newBlob(pdf, 'application/pdf', name);
-    f.msg.reply(REPLY_TEXT + sealNote, { attachments: [blob] });
+    const here = inPersonList_(body.inPerson).map(function (x) {
+      return '- ' + x.nm + ' signed in person on this phone, ' + Utilities.formatDate(new Date(x.at), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC' + (x.ip ? ', IP ' + x.ip : '');
+    });
+    f.msg.reply(REPLY_TEXT + (here.length ? '\n\nSigned in person:\n' + here.join('\n') : '') + sealNote, { attachments: [blob] });
     if (key) cache.put(key, '1', 21600);
     f.msg.getThread().addLabel(doneLabel_());
     markDone_(body.id);
@@ -344,6 +347,16 @@ function checkCode_(d, code) {
   if (d.tries >= 5) { d.locked = true; logEv_(d, { e: 'locked', i: d.i }); saveDoc_(d); throw new Error('Too many wrong codes. This link is locked: ask ' + d.by + ' to send it again'); }
   saveDoc_(d);
   throw new Error('That access code is not right (' + (5 - d.tries) + ' tries left)');
+}
+
+/** Who signed in person on the sender's phone before it was sent on (from the app). */
+function inPersonList_(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, MAX_SIGNERS).map(function (x) {
+    const c = client_(x || {});
+    const at = Number(x && x.at) || 0;
+    return { nm: String(x && x.name || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80), at: at > 1.6e12 && at < Date.now() + 3600000 ? at : Date.now(), ip: c.ip, ua: c.ua };
+  }).filter(function (x) { return x.nm; });
 }
 
 function addressOf_(text) {
@@ -571,6 +584,7 @@ function route_(body) {
     };
     const c = client_(body);
     logEv_(d, { e: 'started', ip: c.ip, ua: c.ua, from: f ? addressOf_(f.msg.getReplyTo() || f.msg.getFrom()) : '' });
+    inPersonList_(body.inPerson).forEach(function (x) { logEv_(d, { e: 'inperson', nm: x.nm, ip: x.ip, ua: x.ua }); d.log[d.log.length - 1].at = x.at; });
     d.key = newKey_();
     askSigner_(d, bytes, false);
     d.reminders = ensureReminders_();
@@ -591,7 +605,7 @@ function route_(body) {
 function publicLog_(d) {
   return d.log.map(function (x) {
     const who = x.i === undefined ? { name: d.by, email: d.owner } : d.s[x.i] || {};
-    const copy = x.e === 'copied' || x.e === 'notcopied';
+    const copy = x.e === 'copied' || x.e === 'notcopied' || x.e === 'inperson';
     return { e: x.e, at: x.at, name: copy ? x.nm || '' : who.name || '', email: copy ? x.to || '' : who.email || '', ip: x.ip || '', ua: x.ua || '', h: x.h || '', reason: x.reason || '' };
   });
 }
@@ -619,8 +633,8 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
-    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', inperson: 'signed in person, on the sender\'s phone', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
+    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + (x.email ? ' <' + x.email + '>' : '') + ' ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
   return 'Signing record (' + d.ref + '):\n' + lines.join('\n') + (finalHash ? '\nFinished file SHA-256: ' + finalHash : '') +

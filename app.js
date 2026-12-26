@@ -28,6 +28,7 @@
   let docInbox = null;      // { id, subject, from } when the open document came from the Inbox
   let docSign = null;       // { dep, key, who, name, by, title, step, of } when opened from a signing link
   let docSigners = [];      // [{ key, name, email }] the signers set on this document in the app, in order
+  let signedHere = [];      // keys of signers who signed in person on this phone (2026-12-26)
   // Watermark and page numbers: settings on the document, drawn only when exporting, so
   // they can be changed or removed any time. { wm: {text,color,opacity,size,diagonal}, pn: {pos,fmt,start} }
   let settings = { wm: null, pn: null };
@@ -532,6 +533,15 @@
     if (!padDirty) { toast('Draw your signature first'); return; }
     const url = trimCanvas(pad);
     if (!url) { toast('Signature is empty'); return; }
+    if (inPerson && padReturn === 'editor' && guideWaiting) {
+      // Someone signing in person: their drawing fills this document and is not kept.
+      const mine = { id: 'ip' + Date.now(), name: padKind === 'initials' ? 'Initials' : inPerson.name, src: url, ...(padKind === 'initials' ? { kind: 'initials' } : {}) };
+      inPerson.sigs.push(mine);
+      leavePad();
+      const f = guideWaiting; guideWaiting = null;
+      fillField(f, mine);
+      return;
+    }
     const list = getSigs();
     const name = $('sigName').value.trim();
     let saved = padEditId ? list.find((x) => x.id === padEditId) : null;
@@ -600,6 +610,8 @@
       docInbox = saved ? (saved.inbox || null) : inboxMeta;
       docSign = saved ? (saved.sign || null) : signMeta;
       docSigners = (saved && Array.isArray(saved.signers)) ? saved.signers : [];
+      signedHere = (saved && Array.isArray(saved.inPersonDone)) ? saved.inPersonDone.map((y) => y.key) : [];
+      inPerson = null;
       refreshCompleteBtn();
       exitDraw();
       $('docName').textContent = fileName;
@@ -838,7 +850,9 @@
     if (m && !NOT_A_SIGNER.has(m[1])) return { kind: kindOf(m[2]), who: m[1] };
     return null;
   };
-  const guideWho = () => (docSign ? docSign.who : '');
+  // In person (2026-12-26): someone signs on this phone; their fields are the guided ones.
+  let inPerson = null; // { key, name, sigs: [signatures drawn for this document only] }
+  const guideWho = () => (docSign ? docSign.who : inPerson ? inPerson.key : '');
   const guideKind = (name) => { const f = fieldOf(name); return f && f.who === guideWho() ? f.kind : null; };
   let otherFields = [];     // fields for other signers, in reading order
   const GUIDE_WORDS = { sig: ['Signature', 'Sign'], init: ['Initials', 'Initial'], date: ['Date', 'Date'], text: ['Text', 'Type'], check: ['Checkbox', 'Check'], choice: ['Choice', 'Pick'] };
@@ -925,7 +939,7 @@
     const all = await findGuideFields();
     const me = guideWho();
     const fields = all.filter((f) => f.who === me && !f.prefilled);
-    otherFields = all.filter((f) => f.who && f.who !== me && !f.prefilled);
+    otherFields = all.filter((f) => f.who && f.who !== me && !f.prefilled && !fieldDone(f));
     drawOtherFields();
     if (!fields.length) return;
     guide = { fields, cur: -1, active: false };
@@ -1011,7 +1025,7 @@
   // Complete (an Inbox document), Finish (a signing link), or Send (any other PDF with signers).
   const sendable = () => !docInbox && !docSign && canRoute() && signersToAsk().length > 0;
   function refreshCompleteBtn() {
-    const on = !!(docInbox || docSign || sendable());
+    const on = !!(docInbox || docSign || sendable()) && !inPerson;
     $('edComplete').hidden = !on; $('edSpacer').hidden = on;
     $('edComplete').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : '✉ Send';
   }
@@ -1036,6 +1050,7 @@
       // different tenant on every lease, and a text must not go to last month's tenant.
       out.push({ key: who, name: name || l.name || capWord(who), email: addr, phone: l.phone || phones[addr.toLowerCase()] || '', count: counts.get(who) || 0, set: !!set });
     };
+    (signedHere || []).forEach((k) => seen.add(k)); // signed in person on this phone
     docSigners.forEach((x) => add(x.key, x.name, x.email, true));
     listed.forEach((x) => add(x.key, x.name, x.email, false));
     const num = (k) => { const m = k.match(/^signer(\d+)$/); return m ? Number(m[1]) : Infinity; };
@@ -1060,7 +1075,8 @@
   }
 
   function endGuide(clear) {
-    if (guide && clear) pages.forEach((pg) => { if (pg.guides) { pg.guides.remove(); pg.guides = null; } });
+    // Cleared even with no guided fields of one's own: other signers' outlines live there too.
+    if (clear) pages.forEach((pg) => { if (pg.guides) { pg.guides.remove(); pg.guides = null; } });
     if (clear) { guide = null; guideWaiting = null; otherFields = []; }
     else if (guide) guide.active = false;
     $('guideBar').hidden = true; $('tools').hidden = false;
@@ -1113,7 +1129,7 @@
     $('guideFinish').hidden = !(allDone || guide.cur < 0);
     if (allDone) {
       $('guideStep').textContent = `All ${total} field${total === 1 ? '' : 's'} done`;
-      $('guideHint').textContent = docSign ? 'Tap Finish to send it back.' : docInbox ? (signersToAsk().length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : sendable() ? 'Tap Send to send it to the signers.' : 'Tap Save to make the signed PDF.';
+      $('guideHint').textContent = inPerson ? `Tap Done to hand the phone back.` : docSign ? 'Tap Finish to send it back.' : docInbox ? (signersToAsk().length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : sendable() ? 'Tap Send to send it to the signers.' : 'Tap Save to make the signed PDF.';
     } else if (guide.cur < 0) {
       const skipped = guide.fields.filter((x) => x.skipped && !fieldDone(x)).length;
       $('guideStep').textContent = `${done} of ${total} done`;
@@ -1125,7 +1141,7 @@
         : f.kind === 'check' ? 'Tap to put a check in the box.' : f.kind === 'choice' ? 'Tap to pick one.' : 'Tap the yellow box or the button.';
       $('guideFill').textContent = { sig: '✍️ Sign here', init: '✍️ Initial here', date: '📅 Add date', text: '⌨️ Type here', check: '☑ Check', choice: '▾ Choose' }[f.kind];
     }
-    $('guideFinish').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
+    $('guideFinish').textContent = inPerson ? '✓ Done, hand it back' : docSign ? '✓ Finish' : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
   }
 
   // Shown while not guiding and fields are left: one tap goes back to the next one.
@@ -1153,7 +1169,7 @@
       if (v) fillField(f, null, v);
       return;
     }
-    const sigs = getSigs();
+    const sigs = inPerson ? inPerson.sigs : getSigs();
     let s = null;
     if (f.kind === 'init') s = sigs.find(isInitials) || null;
     else {
@@ -1163,7 +1179,8 @@
     }
     if (!s) {
       guideWaiting = f;
-      toast(f.kind === 'init' ? 'Draw your initials once. Quick Sign keeps them for next time.' : 'Draw your signature once. Quick Sign keeps it for next time.', 4000);
+      toast(inPerson ? `${inPerson.name}: draw your ${f.kind === 'init' ? 'initials' : 'signature'}. It is used on this document only, not kept on this phone.`
+        : f.kind === 'init' ? 'Draw your initials once. Quick Sign keeps them for next time.' : 'Draw your signature once. Quick Sign keeps it for next time.', 5000);
       openPad(null, 'editor', null, f.kind === 'init' ? 'initials' : 'signature');
       return;
     }
@@ -1234,7 +1251,7 @@
     guide.active = true;
     goField(nextOpen(guide.cur < 0 ? -1 : guide.cur - 1));
   };
-  $('guideFinish').onclick = () => { endGuide(false); ((docInbox || docSign || sendable()) ? $('edComplete') : $('expPdf')).click(); };
+  $('guideFinish').onclick = () => { if (inPerson) { finishInPerson(); return; } endGuide(false); ((docInbox || docSign || sendable()) ? $('edComplete') : $('expPdf')).click(); };
   // The fields the signed copy can drop: every widget of that field name is filled.
   function filledFieldNames() {
     if (!guide) return new Set();
@@ -1550,7 +1567,7 @@
     await saveNow();
     exitDraw();
     endGuide(true);
-    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null; docSigners = [];
+    pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null; docSign = null; docSigners = []; signedHere = []; inPerson = null;
     settings = { wm: null, pn: null };
     $('pages').innerHTML = '';
     show('home');
@@ -1972,6 +1989,7 @@
       if (others.length) {
         const pick = await chooseNextSigner(others, inbox ? shortFrom(inbox.from) : null);
         if (!pick) return;
+        if (pick.inPerson) { startInPerson(pick.inPerson); return; }
         route = pick.next.length ? pick : null;
         if (!route && !inbox) return;
       } else if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(inbox.from)}?`)) return;
@@ -1985,8 +2003,8 @@
         if (sealIt) { try { out = await prepareSeal(out); } catch (e) { sealIt = false; console.warn('Quick Sign: no seal slot', e); } }
       }
       const body = route
-        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
-        : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}) };
+        ? { action: 'route', inPerson: await inPersonDoneNow(), id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
+        : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}), inPerson: await inPersonDoneNow() };
       let ref = '';
       try {
         const j = await apiPost(body);
@@ -2054,7 +2072,8 @@
           const code = el('input');
           code.placeholder = 'Access code they must type (optional)'; code.autocomplete = 'off'; code.autocapitalize = 'off'; code.spellcheck = false;
           code.className = 'route-code'; code.setAttribute('aria-label', 'Access code for ' + x.name);
-          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code);
+          const here = btn('They are here: sign in person on this phone', () => close({ inPerson: x }), 'ghost small route-inperson');
+          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code, here);
           cardEl.append(row);
           inputs.push({ x, inp, tel, code });
         });
@@ -2174,7 +2193,8 @@
           docSigners = take().map((y) => (y.key === x.key ? { ...y, email: em.value.trim() } : y));
           wrap.remove(); save(); placeSlot(x.key, k);
         }, 'small')));
-        c.append(head, em, spots);
+        const here = btn('They are here: sign in person on this phone', () => { wrap.remove(); save(); startInPerson(x); }, 'ghost small route-inperson');
+        c.append(head, em, spots, here);
         cardEl.append(c);
       });
       // Add someone.
@@ -2315,6 +2335,7 @@
     const started = log.find((x) => x.e === 'started');
     const parties = [];
     if (started) parties.push({ role: 'Sender', name: started.name, email: started.email, rows: [['Sent it for signing', started.at, started.ip, started.ua]] });
+    log.filter((x) => x.e === 'inperson').forEach((x) => parties.push({ role: 'Signed in person', name: x.name, email: '', rows: [["Signed on the sender's phone", x.at, x.ip, x.ua]] }));
     (sign.signers || []).forEach((s, i) => {
       const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'signed' || x.e === 'reminded'));
       const email = (mine.find((x) => x.email) || {}).email || (i === sign.step - 1 ? sign.email : '');
@@ -2381,6 +2402,58 @@
     return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   }
   QS.prepareSeal = prepareSeal;
+
+  // ---------- in-person signing (2026-12-26, his list: "hand his phone to someone and they sign
+  // right there") ----------
+  // Their fields become the guided ones; what they draw fills this document only and is never
+  // kept among this phone's signatures. Done hands the phone back: the time, the IP this phone
+  // reports and the device go into the document's record, and the signing record says they
+  // signed in person.
+  async function startInPerson(x) {
+    if (docSign) return;
+    exitDraw(); select(null);
+    inPerson = { key: x.key, name: x.name, sigs: [] };
+    await setupGuide();
+    inPersonBanner();
+    refreshCompleteBtn();
+    toast(`Hand the phone to ${x.name}. Their places to sign are yellow.`, 6000);
+  }
+  function inPersonBanner() {
+    const old = $('pages').querySelector('.inperson-banner'); if (old) old.remove();
+    if (!inPerson) return;
+    const b = el('div', 'sign-banner inperson-banner');
+    b.append(el('span', 'sign-banner-text', `${inPerson.name} is signing in person, on this phone`));
+    b.append(btn('Done, hand it back', finishInPerson, 'small primary'), btn('Cancel', cancelInPerson, 'small ghost'));
+    $('pages').prepend(b);
+  }
+  async function finishInPerson() {
+    if (!inPerson) return;
+    const left = guide ? guide.fields.filter((f) => !fieldDone(f)).length : 0;
+    if (left && !confirm(`${inPerson.name} has ${left} place${left === 1 ? '' : 's'} still empty. Hand the phone back anyway?`)) return;
+    const me = await clientInfo();
+    const rec = await getRecord().catch(() => null);
+    const done = ((rec && rec.inPersonDone) || []).filter((y) => y.key !== inPerson.key);
+    done.push({ key: inPerson.key, name: inPerson.name, at: Date.now(), ip: me.ip, ua: me.ua });
+    const who = inPerson.name;
+    inPerson = null;
+    refreshCompleteBtn();
+    await saveNow({ inPersonDone: done });
+    signedHere = done.map((y) => y.key);
+    inPersonBanner();
+    await setupGuide();
+    refreshCompleteBtn();
+    toast(`${who} has signed. ` + (signersToAsk().length ? 'Tap the button at the top to send it to the next signer.' : (docInbox ? 'Tap Complete to send it back.' : 'Save the PDF when you are ready.')), 7000);
+  }
+  async function cancelInPerson() {
+    if (!inPerson) return;
+    if (items.some((it) => it.field && guide && guide.fields.some((f) => f.key === it.field)) && !confirm(`Take off what ${inPerson.name} put on and hand the phone back?`)) return;
+    if (guide) items.filter((it) => it.field && guide.fields.some((f) => f.key === it.field)).forEach(removeItem);
+    inPerson = null;
+    inPersonBanner();
+    await setupGuide();
+    refreshCompleteBtn();
+  }
+  const inPersonDoneNow = async () => { const rec = await getRecord().catch(() => null); return (rec && rec.inPersonDone) || []; };
 
   // On a signing link: who asked, which step, and a way to say no.
   function signBanner() {
