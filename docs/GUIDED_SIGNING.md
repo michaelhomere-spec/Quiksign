@@ -19,6 +19,31 @@ Quick Sign reads the field's **name** and its **rectangle** on the page.
 | `sig_` (or `signature_`) | the signer's saved signature |
 | `init_` (or `initial_`, `initials_`) | the signer's saved initials (drawn once, then reused) |
 | `date_` | today's date, as `MM/DD/YYYY` |
+| `text_` | words the signer types (a name, an address) |
+| `check_` (or `checkbox_`) | an X in the box |
+| `choice_` (or `dropdown_`, `select_`) | one of the dropdown's own choices (a PDF dropdown field), or typed words |
+
+`text_`, `check_` and `choice_` need the `_`: a plain `Text1` from a form maker
+is not a guided field. A field that already has a value (filled in before the
+PDF was sent, for example a tenant's name and rent) is left exactly as it is
+and never asked for again.
+
+**SignWell and Dropbox Sign tags work too**, as field names or as hidden text
+on the page, the way BlueKeys prepares its leases for SignWell today. Each
+number is a signer in order (1 the tenant, 2 the landlord, 3 a co-tenant):
+
+| Tag | What it is |
+| --- | --- |
+| `{{s:1}}`, `{{s:1:y::::240:64}}` | signer 1's signature (the size, if given, is the box) |
+| `{{i:2}}` | signer 2's initials |
+| `{{d:1}}` | signer 1's date |
+| `{{t:1:r}}`, `{{text:2:y}}` | text signer 1 or 2 types (BlueKeys uses these for dates beside a signature) |
+| `{{c:1}}` | a checkbox for signer 1 |
+| `[sig\|req\|signer1]`, `[text\|req\|signer0]` | Dropbox Sign style (counted from `signer0` when a document uses it) |
+
+`tenant_…` and `landlord_…` fields beside numbered tags are signer 1 and 2.
+Name the numbered signers in the email's `Signers:` line with their number:
+`Signers: 1 Tagesia Rhodes <t@example.com>, 2 Michael Homere <michael@example.com>`.
 
 Rules, all checked by Quick Sign's tests:
 
