@@ -1,32 +1,19 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v25';
+const VERSION = 'v26';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
-  './', './index.html', './app.js', './tools.js', './drive.js', './style.css', './manifest.json',
+  './', './index.html', './app.js', './tools.js', './gmail.js', './drive.js', './style.css', './manifest.json',
   './vendor/pdf.min.js', './vendor/pdf.worker.min.js', './vendor/pdf-lib.min.js',
   './vendor/qpdf/qpdf.js', './vendor/qpdf/qpdf.wasm',
   './icons/icon-192.png', './icons/icon-512.png'
 ];
 
-// What a share brought (2026-12-08, temporary, like QS.report in app.js): one row to the
-// BlueKeys error log. The form's field names, the file's type and size, never its name or
-// contents. Only from the live site. Remove once scans work.
-const REPORT_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtZXZ1ZXhxdmJram1wdHBiemJtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjExNjA2MDgsImV4cCI6MjA3NjczNjYwOH0.x8OkTCqcjCCo_K-Gy2eWWmbUI_A0GB4ATSYdHoCWWmU';
-function report(step, detail) {
-  if (self.location.hostname !== 'michaelhomere-spec.github.io') return Promise.resolve();
-  return fetch('https://lmevuexqvbkjmptpbzbm.supabase.co/rest/v1/error_logs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: REPORT_KEY, Authorization: 'Bearer ' + REPORT_KEY, Prefer: 'return=minimal' },
-    body: JSON.stringify({
-      error_message: 'quicksign ' + step, error_source: 'quicksign', component_name: step,
-      category: 'quicksign-scan', severity: 'info', route: 'sw ' + VERSION,
-      browser_info: JSON.stringify({ ua: self.navigator.userAgent }), error_stack: JSON.stringify(detail || {})
-    })
-  }).catch(() => {});
-}
+// The share reports to the BlueKeys error log (2026-12-08) were turned off 2026-12-26:
+// Quick Sign is shared with other people now. A failed share passes a short code to the
+// page instead (code=...), which shows it on screen.
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -79,12 +66,14 @@ self.addEventListener('fetch', (e) => {
           }));
         }
       } catch (err) { got = 'unreadable'; seen.error = String(err && err.message || err).slice(0, 200); }
-      e.waitUntil(report(scan ? 'sw-scan-post' : 'sw-share-post', Object.assign(seen, { got: got || 'stored' })));
+
       const to = new URL('./', self.registration.scope);
       to.searchParams.set('shared', '1');
       if (scan) to.searchParams.set('scanned', 'share');
       if (got) to.searchParams.set('got', got);
       if (got && dl) to.searchParams.set('dl', '1');
+      // What the app said it sent (t=1,1 dl=1 ...) and how many files came, shown on a failure.
+      if (got) to.searchParams.set('code', ((scan ? (seen.text || '').replace(/^quicksign-scan\s*/, '') : '') + ' n=' + ((seen.files || []).length)).trim());
       return Response.redirect(to.href, 303);
     })());
     return;

@@ -10,6 +10,9 @@
  *     you pick another in the app's Settings). It writes only into that folder, and only
  *     ever replaces a copy it saved there itself. (Added 2026-12-08.)
  *
+ *   - Sends each signed reply once: a repeat of the same send is answered without
+ *     sending again. (Added 2026-12-26.)
+ *
  * Updating an existing script (keeps the same Web app URL, so the app stays connected):
  *   paste this file over the old code and Save, then Deploy -> Manage deployments ->
  *   the pencil (Edit) -> Version: New version -> Deploy, and allow the Drive permission.
@@ -183,14 +186,37 @@ function get_(id) {
   };
 }
 
+// Sends once (2026-12-26: a signed reply went out twice, a minute apart). One send at a time
+// (a lock), and a repeat is answered without sending again: the same send key within six
+// hours, or this signed copy (by its file name) already sent by you on the thread, so a
+// second PDF on the same email is still sent. A deliberate resend from the app has a key
+// with "#r" and a time, and is sent.
 function complete_(body) {
-  const f = find_(body.id);
-  const name = body.name || 'signed.pdf';
-  const blob = Utilities.newBlob(Utilities.base64Decode(body.pdf), 'application/pdf', name);
-  f.msg.reply(REPLY_TEXT, { attachments: [blob] });
-  f.msg.getThread().addLabel(doneLabel_());
-  markDone_(body.id);
-  return { to: f.msg.getReplyTo() || f.msg.getFrom() };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const f = find_(body.id);
+    const to = f.msg.getReplyTo() || f.msg.getFrom();
+    const cache = CacheService.getScriptCache();
+    const key = body.key ? 'sent:' + String(body.key).slice(0, 200) : '';
+    if (key && cache.get(key)) return { to: to, duplicate: true };
+    const name = body.name || 'signed.pdf';
+    const resend = String(body.key || '').indexOf('#r') >= 0;
+    const me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+    const sentHere = me && f.msg.getThread().getMessages().some(function (m) {
+      return m.getId() !== f.msg.getId() && String(m.getFrom()).toLowerCase().indexOf(me) >= 0 &&
+        m.getAttachments().some(function (a) { return a.getName() === name; });
+    });
+    if (sentHere && !resend) return { to: to, duplicate: true };
+    const blob = Utilities.newBlob(Utilities.base64Decode(body.pdf), 'application/pdf', name);
+    f.msg.reply(REPLY_TEXT, { attachments: [blob] });
+    if (key) cache.put(key, '1', 21600);
+    f.msg.getThread().addLabel(doneLabel_());
+    markDone_(body.id);
+    return { to: to };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ===================== Google Drive ===================== */

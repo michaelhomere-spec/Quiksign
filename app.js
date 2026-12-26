@@ -59,33 +59,10 @@
   const btn = (label, fn, cls) => { const b = el('button', cls, label); b.onclick = fn; return b; };
   // The internal API tools.js uses (page tools, OCR, scanning, QR...). Filled in at the end.
   const QS = window.QS = { hooks: {} };
-  // Scan reports (2026-12-08, temporary). His scans kept "not coming through" and a
-  // screenshot cannot say which step lost the file, so each step of a scan or a share
-  // sends one short row to the BlueKeys error log (error_logs allows an anonymous insert
-  // with no user): the step, the page address it came with, Chrome's version. Never the
-  // document, its name or anything typed. Only from the live site. Remove once fixed.
-  const REPORT_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtZXZ1ZXhxdmJram1wdHBiemJtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjExNjA2MDgsImV4cCI6MjA3NjczNjYwOH0.x8OkTCqcjCCo_K-Gy2eWWmbUI_A0GB4ATSYdHoCWWmU';
-  QS.report = (step, detail) => {
-    try {
-      const url = window.QUICKSIGN_REPORT_URL ?? (location.hostname === 'michaelhomere-spec.github.io'
-        ? 'https://lmevuexqvbkjmptpbzbm.supabase.co/rest/v1/error_logs' : null);
-      if (!url) return;
-      const info = {
-        ua: navigator.userAgent, ref: document.referrer || '',
-        standalone: matchMedia('(display-mode: standalone)').matches,
-        sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller)
-      };
-      fetch(url, {
-        method: 'POST', keepalive: true,
-        headers: { 'Content-Type': 'application/json', apikey: REPORT_KEY, Authorization: 'Bearer ' + REPORT_KEY, Prefer: 'return=minimal' },
-        body: JSON.stringify({
-          error_message: 'quicksign ' + step, error_source: 'quicksign', component_name: step,
-          category: 'quicksign-scan', severity: 'info', route: QS.startSearch || '',
-          browser_info: JSON.stringify(info), error_stack: JSON.stringify(detail || {})
-        })
-      }).catch(() => {});
-    } catch (e) { /* a report never gets in the way */ }
-  };
+  // Scan reports (2026-12-08) were sent to the BlueKeys error log while his scans were
+  // being debugged. Turned off 2026-12-26: Quick Sign is shared with other people now, and
+  // nothing about them may reach his data. A failed share or scan shows its code on screen.
+  QS.report = () => {};
   QS.startSearch = location.search;
 
   // ---------- storage: signatures ----------
@@ -113,8 +90,13 @@
   const getInbox = () => readJSON(INBOX_KEY);
   const toB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
   const fromB64 = (b) => { const s = atob(b); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+  // Two kinds of connection (2026-12-26): { url, token } is a Gmail Apps Script (his own
+  // setup, unchanged); { method: 'google', email } is Gmail through Google sign-in, answered
+  // by gmail.js on this phone, for anyone he shares Quick Sign with.
+  const viaGmail = (cfg) => !!(cfg && cfg.method === 'google');
   async function api(action, params = {}, cfg = getInbox()) {
     if (!cfg) throw new Error('Inbox not connected');
+    if (viaGmail(cfg)) return QS.gmail.call(action, params);
     const q = new URLSearchParams({ action, token: cfg.token, ...params });
     const res = await fetch(cfg.url + '?' + q.toString());
     const j = await res.json();
@@ -124,6 +106,7 @@
   async function apiPost(body) {
     const cfg = getInbox();
     if (!cfg) throw new Error('Inbox not connected');
+    if (viaGmail(cfg)) return QS.gmail.call(body.action, body);
     const res = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: cfg.token }) });
     const j = await res.json();
     if (!j.ok) throw new Error(j.error || 'Inbox error');
@@ -347,6 +330,11 @@
       renderWaiting();
     } catch (e) {
       box.innerHTML = '';
+      if (e && e.signIn && QS.google) {
+        box.append(el('p', 'muted center', 'Google wants you to sign in again to read your Inbox.'),
+          btn('Sign in with Google', () => QS.google.signIn({ then: 'inbox', silent: true }), 'primary wide'));
+        return;
+      }
       box.append(el('p', 'muted center', 'Could not reach your Inbox: ' + e.message));
     }
   }
@@ -395,10 +383,13 @@
     show('connect');
   }
 
-  $('inboxBtn').onclick = () => { if (!getInbox()) { openConnect(); return; } show('inbox'); refreshInboxList(); };
+  // Not connected: Settings offers Sign in with Google (and the script). A script
+  // connection's settings are the connect screen; a Google one's are in Settings.
+  const inboxSetup = () => { if (QS.hooks.openSettings && (!getInbox() || viaGmail(getInbox()))) QS.hooks.openSettings(); else openConnect(); };
+  $('inboxBtn').onclick = () => { if (!getInbox()) { inboxSetup(); return; } show('inbox'); refreshInboxList(); };
   $('inboxBack').onclick = () => show('home');
   $('inboxRefresh').onclick = refreshInboxList;
-  $('inboxSettings').onclick = () => openConnect();
+  $('inboxSettings').onclick = inboxSetup;
   $('connectBack').onclick = () => show('home');
   $('cSave').onclick = async () => {
     const url = $('cUrl').value.trim(), token = $('cToken').value.trim();
@@ -407,7 +398,7 @@
     busy('Connecting…');
     try {
       const j = await api('ping', {}, { url, token });
-      writeJSON(INBOX_KEY, { url, token });
+      writeJSON(INBOX_KEY, { url, token, email: j.email || '' });
       busy(''); toast('Inbox connected: ' + j.email, 3500);
       show('inbox'); refreshInboxList();
     } catch (e) { busy(''); toast('Could not connect: ' + e.message, 4000); }
@@ -668,6 +659,8 @@
     if (!q.has('shared')) return;
     // ?scanned=share: the app's scanner sent it (sw.js read its tag), so it gets the scan look.
     const scanned = q.has('scanned'), got = q.get('got') || '', inDownloads = q.get('dl') === '1';
+    const code = (q.get('code') || '').replace(/[^\w=,. -]/g, '').slice(0, 60);
+    const withCode = (t) => code ? `${t} (code ${code})` : t;
     history.replaceState(null, '', location.pathname);
     // Which step lost the file, in plain words (sw.js sets got=), so a screenshot says it.
     const why = {
@@ -687,9 +680,9 @@
         // rather than lose the scan (2026-12-08).
         if (scanned && inDownloads) {
           QS.report('scan-offered-downloads', {});
-          toast('Your scan is saved in Downloads › Quick Sign. Tap Open your scan and pick it (it is at the top).', 30000,
+          toast(withCode('Your scan is saved in Downloads › Quick Sign. Tap Open your scan and pick it (it is at the top).'), 30000,
             { label: 'Open your scan', fn: () => { pickingScan = true; $('fileInput').click(); } });
-        } else if (scanned && QS.hooks.noScan) QS.hooks.noScan(why);
+        } else if (scanned && QS.hooks.noScan) QS.hooks.noScan(withCode(why));
         else toast('The shared PDF did not come through: ' + why + '.', 12000);
         return;
       }
@@ -962,10 +955,10 @@
     } else {
       const img = await loadImg(s.src);
       const ratio = img.height / img.width;
-      // A signature may stand a little taller than a thin field, sitting on its bottom line.
-      const maxH = Math.max(H * 1.6, Math.min(28, H * 3));
+      // Inside the field, on its bottom edge, scaled to fit (2026-12-26: a 200x28 field let a
+      // signature stand 1.6 times taller and cover the words above the line).
       let iw = W, ih = iw * ratio;
-      if (ih > maxH) { ih = maxH; iw = ih / ratio; }
+      if (ih > H) { ih = H; iw = ih / ratio; }
       const B = (f.y + f.h) * pg.h;
       addItem({ page: f.page, type: 'sig', sigId: s.id, src: s.src, ratio, w: iw / pg.w, h: ih / pg.h,
         x: clamp(f.x, 0, 1 - iw / pg.w), y: clamp((B - ih) / pg.h, 0, 1 - ih / pg.h), field: f.key });
@@ -1350,6 +1343,30 @@
     res(new Uint8Array(await b.arrayBuffer()));
   }, type, q));
 
+  // Takes the named form fields out of a PDF: their widgets off every page, the fields out of
+  // the form (and its calculation order). Deletes no object, so nothing is left pointing at
+  // a missing one.
+  function detachFields(doc, names) {
+    const { PDFRef, PDFName, PDFArray } = PDFLib;
+    const form = doc.getForm();
+    const fields = form.getFields().filter((f) => names.has(f.getName()));
+    const gone = new Set();
+    for (const fld of fields) {
+      gone.add(String(fld.ref));
+      for (const w of fld.acroField.getWidgets()) { const r = doc.context.getObjectRef(w.dict); if (r) gone.add(String(r)); }
+    }
+    if (!gone.size) return 0;
+    const strip = (arr) => {
+      if (!(arr instanceof PDFArray)) return;
+      for (let i = arr.size() - 1; i >= 0; i--) { const v = arr.get(i); if (v instanceof PDFRef && gone.has(String(v))) arr.remove(i); }
+    };
+    for (const pg of doc.getPages()) strip(pg.node.lookup(PDFName.of('Annots')));
+    for (const fld of fields) { try { form.acroForm.removeField(fld.acroField); } catch (e) { /* not listed there */ } }
+    const acro = doc.catalog.lookup(PDFName.of('AcroForm'));
+    if (acro) { strip(acro.lookup(PDFName.of('Fields'))); strip(acro.lookup(PDFName.of('CO'))); }
+    return fields.length;
+  }
+
   // Builds the PDF: the original pages plus everything placed on them.
   // opts.onlyPages: a Set of page indexes whose marks are drawn (page tools use it to fix
   // marks into the pages they rotate or split); otherwise all pages, plus the watermark and
@@ -1373,14 +1390,13 @@
       doc.removePage(pi + 1);
     }
     // Guided fields that were filled leave the signed copy, so their empty boxes never print
-    // over what fills them (pdf-lib removes each field and its widgets from the pages).
+    // over what fills them. Taken off each page and out of the form, and nothing deleted:
+    // pdf-lib's removeField deleted the widgets but left pages listing them, which readers
+    // report as "cannot find object in xref" (seen 2026-12-26 in his first signed copy).
     if (extras && guide) {
       const done = filledFieldNames();
       if (done.size && doc.catalog.lookup(PDFLib.PDFName.of('AcroForm'))) {
-        try {
-          const form = doc.getForm();
-          for (const fld of form.getFields()) if (done.has(fld.getName())) form.removeField(fld);
-        } catch (e) { console.warn('Quick Sign: could not remove filled fields', e); }
+        try { detachFields(doc, done); } catch (e) { console.warn('Quick Sign: could not remove filled fields', e); }
       }
     }
     const imgCache = new Map();
@@ -1647,21 +1663,48 @@
   };
 
   // ---------- Complete: send the signed PDF back on the same email thread ----------
+  // Sends once (2026-12-26: his first real test sent the signed reply twice, a minute
+  // apart). The button is off while a send is under way; a document already sent asks
+  // before sending again; and a send that seems to fail is checked against the Inbox
+  // first, because the reply may have gone and only the answer been lost: a completed
+  // email leaves the Inbox list. The key lets a script that has the update ignore a repeat.
+  let completing = false;
   $('edComplete').onclick = async () => {
-    if (!pdfBytes || !docInbox) return;
-    exitDraw(); select(null);
-    if (!items.length && !inks.length && !confirm('Nothing has been added yet. Send it back anyway?')) return;
-    if (!confirm(`Send the signed PDF back to ${shortFrom(docInbox.from)}?`)) return;
-    busy('Sending back…');
+    // Taken before anything waits: a second tap that lands while the first is still
+    // reading the record or asking must not start a second send (2026-12-26: one reply
+    // went out twice).
+    if (!pdfBytes || !docInbox || completing) return;
+    completing = true; $('edComplete').disabled = true;
+    let out = null, to = docInbox.from;
     try {
-      const out = await buildPdf();
-      const j = await apiPost({ action: 'complete', id: docInbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out) });
+      exitDraw(); select(null);
+      const rec = await getRecord().catch(() => null);
+      const sentAt = rec && rec.completed;
+      if (sentAt && !confirm(`You already sent this back on ${when(sentAt)}. Send it again?`)) return;
+      if (!items.length && !inks.length && !confirm('Nothing has been added yet. Send it back anyway?')) return;
+      if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(docInbox.from)}?`)) return;
+      const inbox = docInbox, key = (docId || inbox.id) + (sentAt ? '#r' + Date.now() : '');
+      busy('Sending back…');
+      out = await buildPdf();
+      try {
+        const j = await apiPost({ action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key });
+        to = j.to || to;
+      } catch (e) {
+        // Did it go anyway? A completed email is no longer listed.
+        let gone = false, known = false;
+        try { const { items: now } = await api('list'); known = true; gone = !now.some((x) => x.id === inbox.id); } catch (e2) { /* still unknown */ }
+        if (!gone) throw Object.assign(e, { unsure: !known });
+      }
       await saveNow({ completed: Date.now(), exported: Date.now() });
-      busy(''); toast('Sent back to ' + shortFrom(j.to) + ' ✓', 3500);
+      busy(''); toast('Sent back to ' + shortFrom(to) + ' ✓', 3500);
       const done = { file: new File([out], baseName() + '-signed.pdf', { type: 'application/pdf' }), docId };
       closeEditor();
       if (QS.hooks.afterExport) QS.hooks.afterExport(done.file, { source: 'complete', docId: done.docId });
-    } catch (e) { busy(''); toast('Could not send: ' + e.message, 5000); }
+    } catch (e) {
+      busy('');
+      toast('Could not send: ' + e.message + (e.unsure ? '. It may have gone: check your email before trying again.' : '. It was not sent; you can try again.'), 7000);
+    }
+    finally { completing = false; $('edComplete').disabled = false; }
   };
 
   // ---------- share / save sheet ----------
@@ -1742,7 +1785,7 @@
     getExportFiles: () => exportFiles,
     currentScreen,
     // for drive.js (Settings, Google Drive): the Gmail script connection and saved documents
-    api, apiPost, getInbox, toB64, readJSON, writeJSON, openConnect, shortFrom,
+    api, apiPost, getInbox, toB64, readJSON, writeJSON, openConnect, shortFrom, refreshInboxList,
     getDoc: (id) => (id ? DB.get(id) : Promise.resolve(null)),
     allDocs: () => DB.all(),
     async patchDoc(id, patch) { const d = id && await DB.get(id); if (d) { Object.assign(d, patch); await DB.put(d); } }
