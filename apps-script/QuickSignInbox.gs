@@ -20,6 +20,13 @@
  *     the PDF came in on (or to you, for a PDF that came from somewhere else), and each
  *     signer gets one copy. Each link works for one signer, once, for 30 days.
  *
+ *   - Each of those documents keeps a signing record (who was sent it, opened it, signed or
+ *     declined, when by Google's clock, the IP and device their browser reported, and a
+ *     SHA-256 fingerprint of each version); it goes out with the finished copy. You can see
+ *     where each one stands, remind, or cancel, from the app. A reminder goes by itself after
+ *     2 days (at most 3); for that, the script sets itself a 12-hourly timer the first time
+ *     you send a PDF on, and Google asks you to allow it when you deploy. (Added 2026-12-26.)
+ *
  * Updating an existing script (keeps the same Web app URL, so the app stays connected):
  *   paste this file over the old code and Save, then Deploy -> Manage deployments ->
  *   the pencil (Edit) -> Version: New version -> Deploy, and allow the Drive permission.
@@ -36,7 +43,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 3;                 // what ping reports: 3 = other signers (2026-12-26)
+const VERSION = 4;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -94,7 +101,7 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   // A next signer's link: their own one-time key, never your private one.
   if (p.action === 'sget') {
-    try { return json_(Object.assign({ ok: true }, signerGet_(p.t))); }
+    try { return json_(Object.assign({ ok: true }, signerGet_(p.t, p))); }
     catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
   }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
@@ -112,14 +119,17 @@ function doGet(e) {
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: 'bad request' }); }
-  if (body.action === 'sdone') {
-    try { return json_(Object.assign({ ok: true }, signerDone_(body))); }
+  if (body.action === 'sdone' || body.action === 'sdecline') {
+    try { return json_(Object.assign({ ok: true }, body.action === 'sdone' ? signerDone_(body) : signerDecline_(body))); }
     catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
   }
   if (!authorized_(body.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
     if (body.action === 'complete') return json_(Object.assign({ ok: true }, complete_(body)));
     if (body.action === 'route') return json_(Object.assign({ ok: true }, route_(body)));
+    if (body.action === 'status') return json_(Object.assign({ ok: true }, status_(body)));
+    if (body.action === 'void') return json_(Object.assign({ ok: true }, void_(body)));
+    if (body.action === 'remind') return json_(Object.assign({ ok: true }, remind_(body)));
     if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
@@ -244,13 +254,19 @@ function complete_(body) {
 }
 
 /* ===================== other signers (2026-12-26) ===================== */
-// One PDF, signed in turn. You sign your fields; route_ emails the next signer a link and
-// keeps a note under a key only that link carries ("R:" + key, in the script's properties):
-// which email the PDF came in on, the email that carries the PDF as it stands now, who signs
-// in what order, and whose turn it is. The signer's browser fetches the PDF with that key
-// (signerGet_) and sends it back signed (signerDone_); the key is then used up, and the next
-// signer gets a new one, or, after the last, the finished PDF is the reply on the original
-// email and each signer gets a copy.
+// One PDF, signed in turn. You sign your part; route_ emails the next signer a link and keeps
+// the document's record under a reference ("D:" + ref, in the script's properties): which
+// email it came in on, who signs in what order, whose turn it is, the email carrying the PDF
+// as it stands, and its signing record (each send, open, signature, decline, reminder, with
+// Google's clock, the signer's browser's IP and device, and a SHA-256 of each version). Each
+// signer's link carries a key of their own ("K:" + key -> ref), used up when they finish.
+// After the last signer, the finished PDF is the reply on the original email (or comes to
+// you, for a PDF from anywhere else), each signer gets one copy, and the record goes with it.
+
+const LOG_MAX = 40;
+const REMIND_AFTER_DAYS = 2;
+const MAX_REMINDERS = 3;
+const KEEP_DONE_DAYS = 60;
 
 function signerList_(next) {
   if (!Array.isArray(next) || !next.length) throw new Error('No next signer');
@@ -288,64 +304,133 @@ function pdfBytes_(b64) {
   return bytes;
 }
 
+function sha_(bytes) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
+    .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+
 function cleanTitle_(subject) {
   const t = String(subject || '').replace(new RegExp('^\\s*(re:\\s*|fwd?:\\s*)*' + SUBJECT_WORD + '\\s*[:\\-]?\\s*', 'i'), '').trim();
   return t || 'a document';
 }
 
-/** Emails one signer their link and the PDF as it stands. Returns the sent email's id. */
-function askSigner_(state, key, bytes) {
-  const who = state.s[state.i];
-  const link = APP_URL + '#sign=' + state.base + '~' + key;
-  const title = state.title;
-  const by = state.by;
-  const subject = 'Please sign: ' + title;
-  const plain = 'Hello ' + who.name + ',\n\n' + by + ' asks you to sign "' + title + '".\n\n' +
-    'Sign it here (it opens in your browser, no account needed):\n' + link + '\n\n' +
-    'The link takes you to each place you need to sign. When you finish, the signed copy goes back ' +
-    'automatically. The PDF is attached so you can read it first.\n\n' +
-    'This link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
-  const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
-  const html = '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
-    '<p>Hello ' + esc(who.name) + ',</p>' +
-    '<p>' + esc(by) + ' asks you to sign <b>' + esc(title) + '</b>.</p>' +
-    '<p><a href="' + esc(link) + '" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Review and sign</a></p>' +
-    '<p>It opens in your browser, no account needed. It takes you to each place you need to sign, and when you finish, the signed copy goes back automatically. The PDF is attached so you can read it first.</p>' +
-    '<p style="color:#6b7280;font-size:13px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days.</p></div>';
-  const blob = Utilities.newBlob(bytes, 'application/pdf', state.n);
-  const sent = GmailApp.createDraft(who.email, subject, plain, { htmlBody: html, attachments: [blob] }).send();
-  return sent.getId();
+// What a browser says about itself: an IP address it looked up, and its device. Kept short.
+function client_(o) {
+  const ip = String(o && o.ip || '').trim();
+  return { ip: /^[0-9a-fA-F:.]{3,45}$/.test(ip) ? ip : '', ua: String(o && o.ua || '').replace(/[\r\n]/g, ' ').slice(0, 100) };
 }
 
-function saveRoute_(key, state) {
-  PropertiesService.getScriptProperties().setProperty('R:' + key, JSON.stringify(state));
+function saveDoc_(d) {
+  let raw = JSON.stringify(d);
+  // A property holds 9 KB: the oldest devices go first, then the oldest entries.
+  for (let k = 0; raw.length > 8800 && k < d.log.length; k++) { delete d.log[k].ua; raw = JSON.stringify(d); }
+  while (raw.length > 8800 && d.log.length > 4) { d.log.splice(1, 1); raw = JSON.stringify(d); }
+  PropertiesService.getScriptProperties().setProperty('D:' + d.ref, raw);
 }
 
-function loadRoute_(key) {
+function loadDoc_(ref) {
+  if (!/^[a-f0-9]{16,64}$/.test(String(ref || ''))) throw new Error('No such document');
+  const raw = PropertiesService.getScriptProperties().getProperty('D:' + ref);
+  if (!raw) throw new Error('No such document (or it is older than ' + KEEP_DONE_DAYS + ' days)');
+  return JSON.parse(raw);
+}
+
+function logEv_(d, ev) {
+  ev.at = Date.now();
+  d.log.push(ev);
+  if (d.log.length > LOG_MAX) d.log.splice(1, d.log.length - LOG_MAX);
+  d.last = ev.at;
+}
+
+/** The document a signing key opens, if it is still that signer's turn. */
+function docByKey_(key) {
   if (!/^[a-f0-9]{64}$/.test(String(key || ''))) throw new Error('This signing link is not valid');
-  const raw = PropertiesService.getScriptProperties().getProperty('R:' + key);
-  if (!raw) throw new Error('This signing link has been used or has expired');
-  const state = JSON.parse(raw);
-  if (Date.now() - state.at > ROUTE_DAYS * 86400000) {
-    PropertiesService.getScriptProperties().deleteProperty('R:' + key);
+  const props = PropertiesService.getScriptProperties();
+  const ref = props.getProperty('K:' + key);
+  if (!ref) throw new Error('This signing link has been used or has expired');
+  const d = loadDoc_(ref);
+  if (d.status === 'void') throw new Error('This signing request was cancelled by ' + d.by);
+  if (d.status === 'declined') throw new Error('This document was declined');
+  if (d.status !== 'out' || d.key !== key) throw new Error('This signing link has been used or has expired');
+  if (Date.now() - d.sentAt > ROUTE_DAYS * 86400000) {
+    props.deleteProperty('K:' + key);
+    d.status = 'expired'; logEv_(d, { e: 'expired', i: d.i }); saveDoc_(d);
     throw new Error('This signing link has expired');
   }
-  return state;
+  return d;
 }
 
-function forgetOldRoutes_() {
+function forgetOld_() {
   const props = PropertiesService.getScriptProperties();
   const all = props.getProperties();
   Object.keys(all).forEach(function (k) {
-    if (k.indexOf('R:') !== 0) return;
-    try { if (Date.now() - JSON.parse(all[k]).at > ROUTE_DAYS * 86400000) props.deleteProperty(k); }
-    catch (e) { props.deleteProperty(k); }
+    if (k.indexOf('R:') === 0) { props.deleteProperty(k); return; } // the first version's links
+    if (k.indexOf('D:') !== 0) return;
+    let d;
+    try { d = JSON.parse(all[k]); } catch (e) { props.deleteProperty(k); return; }
+    if (d.status === 'out' && Date.now() - d.sentAt > ROUTE_DAYS * 86400000) {
+      props.deleteProperty('K:' + d.key);
+      d.status = 'expired'; logEv_(d, { e: 'expired', i: d.i }); saveDoc_(d);
+    } else if (d.status !== 'out' && Date.now() - (d.last || d.at) > KEEP_DONE_DAYS * 86400000) {
+      props.deleteProperty(k);
+    }
   });
 }
 
-/** You finished your fields: send the PDF to the first of the next signers. A PDF from the
- *  Inbox names its email (id); one from anywhere else (shared, scanned, opened) has none,
- *  and its finished copy comes to you instead of a reply. */
+/** Emails the signer whose turn it is their link and the PDF as it stands. */
+function askSigner_(d, bytes, reminder) {
+  const who = d.s[d.i];
+  const link = APP_URL + '#sign=' + d.base + '~' + d.key;
+  const subject = (reminder ? 'Reminder: please sign: ' : 'Please sign: ') + d.title;
+  const plain = 'Hello ' + who.name + ',\n\n' + d.by + (reminder ? ' is still waiting for you to sign "' : ' asks you to sign "') + d.title + '".\n\n' +
+    'Sign it here (it opens in your browser, no account needed):\n' + link + '\n\n' +
+    'The link takes you to each place you need to sign. When you finish, the signed copy goes back ' +
+    'automatically. The PDF is attached so you can read it first. If you do not want to sign, the ' +
+    'link also lets you decline and say why.\n\nThis link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
+  const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  const html = '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
+    '<p>Hello ' + esc(who.name) + ',</p>' +
+    '<p>' + esc(d.by) + (reminder ? ' is still waiting for you to sign <b>' : ' asks you to sign <b>') + esc(d.title) + '</b>.</p>' +
+    '<p><a href="' + esc(link) + '" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Review and sign</a></p>' +
+    '<p>It opens in your browser, no account needed. It takes you to each place you need to sign, and when you finish, the signed copy goes back automatically. The PDF is attached so you can read it first. If you do not want to sign, you can decline there and say why.</p>' +
+    '<p style="color:#6b7280;font-size:13px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days.</p></div>';
+  const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
+  const sent = GmailApp.createDraft(who.email, subject, plain, { htmlBody: html, attachments: [blob] }).send();
+  d.m = sent.getId();
+  d.sentAt = Date.now();
+  logEv_(d, { e: reminder ? 'reminded' : 'sent', i: d.i, h: sha_(bytes) });
+  return d.m;
+}
+
+function currentPdf_(d) {
+  const msg = GmailApp.getMessageById(d.m);
+  const att = msg && pdfs_(msg)[0];
+  if (!att) throw new Error('The PDF is no longer in the email it was sent in');
+  return att.getBytes();
+}
+
+// Tells a system that started the request (BlueKeys) what happened, if it asked to be told.
+function callback_(d, event, extra) {
+  if (!d.cb || !d.cb.url) return;
+  try {
+    const body = Object.assign({ ref: d.ref, event: event, title: d.title, status: d.status, at: Date.now(), tag: d.cb.tag || '' }, extra || {});
+    UrlFetchApp.fetch(d.cb.url, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body),
+      headers: { 'X-QuickSign-Secret': d.cb.secret || '' }, muteHttpExceptions: true });
+  } catch (e) { /* the emails are the record either way */ }
+}
+
+function ensureReminders_() {
+  try {
+    if (ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'remindSigners'; })) return true;
+    ScriptApp.newTrigger('remindSigners').timeBased().everyHours(12).create();
+    return true;
+  } catch (e) { return false; }
+}
+
+/** You finished your part: send the PDF to the first of the next signers. A PDF from the
+ *  Inbox names its email (id); one from anywhere else has none, and its finished copy comes
+ *  to you instead of a reply. A system starting it (BlueKeys) can ask to be told of each
+ *  step: callback { url (https), secret, tag }. */
 function route_(body) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -354,41 +439,71 @@ function route_(body) {
     const next = signerList_(body.next);
     const cache = CacheService.getScriptCache();
     const sendKey = body.key ? 'route:' + String(body.key).slice(0, 200) : '';
-    if (sendKey && cache.get(sendKey)) return { to: next[0].email, duplicate: true };
-    forgetOldRoutes_();
+    const again = sendKey && cache.get(sendKey);
+    if (again) return { to: next[0].email, duplicate: true, ref: again === '1' ? '' : again };
+    forgetOld_();
     const bytes = pdfBytes_(body.pdf);
-    const state = {
-      o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
+    const owner = String(Session.getEffectiveUser().getEmail() || '');
+    const cb = body.callback && /^https:\/\/[^\s]+$/.test(String(body.callback.url || '')) ?
+      { url: String(body.callback.url).slice(0, 300), secret: String(body.callback.secret || '').slice(0, 200), tag: String(body.callback.tag || '').slice(0, 100) } : null;
+    const d = {
+      ref: newKey_().slice(0, 24), o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
       title: f ? cleanTitle_(f.msg.getSubject()) : cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
-      by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || String(Session.getEffectiveUser().getEmail() || 'Quick Sign'),
-      s: next, i: 0, at: Date.now()
+      by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || owner || 'Quick Sign',
+      owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb
     };
-    const key = newKey_();
-    state.m = askSigner_(state, key, bytes);
-    saveRoute_(key, state);
-    if (sendKey) cache.put(sendKey, '1', 21600);
+    const c = client_(body);
+    logEv_(d, { e: 'started', ip: c.ip, ua: c.ua, from: f ? addressOf_(f.msg.getReplyTo() || f.msg.getFrom()) : '' });
+    d.key = newKey_();
+    askSigner_(d, bytes, false);
+    d.reminders = ensureReminders_();
+    saveDoc_(d);
+    PropertiesService.getScriptProperties().setProperty('K:' + d.key, d.ref);
+    if (sendKey) cache.put(sendKey, d.ref, 21600);
     if (f) {
       f.msg.getThread().addLabel(doneLabel_());
       markDone_(String(body.id));
     }
-    return { to: next[0].email, name: next[0].name, waiting: next.length };
+    return { ref: d.ref, to: next[0].email, name: next[0].name, waiting: next.length, reminders: d.reminders };
   } finally {
     lock.releaseLock();
   }
 }
 
-/** A signer's link opened: the PDF as it stands, and whose turn it is. */
-function signerGet_(key) {
-  const state = loadRoute_(key);
-  const msg = GmailApp.getMessageById(state.m);
-  const att = msg && pdfs_(msg)[0];
-  if (!att) throw new Error('The PDF is no longer in the email it was sent in');
+// The record as a signer's page and the certificate need it: who, and when, never keys.
+function publicLog_(d) {
+  return d.log.map(function (x) {
+    const who = x.i === undefined ? { name: d.by, email: d.owner } : d.s[x.i] || {};
+    return { e: x.e, at: x.at, name: who.name || '', email: who.email || '', ip: x.ip || '', ua: x.ua || '', h: x.h || '', reason: x.reason || '' };
+  });
+}
+
+/** A signer's link opened: the PDF as it stands, whose turn it is, and the record so far. */
+function signerGet_(key, p) {
+  const d = docByKey_(key);
+  const c = client_(p);
+  if (!d.log.some(function (x) { return x.e === 'opened' && x.i === d.i; })) {
+    logEv_(d, { e: 'opened', i: d.i, ip: c.ip, ua: c.ua });
+    saveDoc_(d);
+  }
   return {
-    name: state.n, title: state.title, by: state.by,
-    signer: { key: state.s[state.i].key, name: state.s[state.i].name }, step: state.i + 1, of: state.s.length,
-    signers: state.s.map(function (x) { return { key: x.key, name: x.name }; }),
-    data: Utilities.base64Encode(att.getBytes())
+    ref: d.ref, name: d.n, title: d.title, by: d.by,
+    signer: { key: d.s[d.i].key, name: d.s[d.i].name, email: d.s[d.i].email }, step: d.i + 1, of: d.s.length,
+    signers: d.s.map(function (x) { return { key: x.key, name: x.name }; }),
+    log: publicLog_(d),
+    data: Utilities.base64Encode(currentPdf_(d))
   };
+}
+
+function recordText_(d, finalHash) {
+  const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
+  const lines = publicLog_(d).map(function (x) {
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired' }[x.e] || x.e;
+    return '- ' + t(x.at) + ': ' + (x.e === 'completed' ? what : x.name + ' <' + x.email + '> ' + what) +
+      (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
+  });
+  return 'Signing record (' + d.ref + '):\n' + lines.join('\n') + (finalHash ? '\nFinished file SHA-256: ' + finalHash : '') +
+    '\nTimes are from Google\'s clock; IP addresses were looked up by each signer\'s browser.';
 }
 
 /** A signer finished: the next signer's turn, or the finished PDF back on the original email. */
@@ -397,46 +512,164 @@ function signerDone_(body) {
   lock.waitLock(30000);
   try {
     const key = String(body.t || '');
-    const state = loadRoute_(key);
+    const d = docByKey_(key);
     const bytes = pdfBytes_(body.pdf);
-    PropertiesService.getScriptProperties().deleteProperty('R:' + key); // one use
-    const who = state.s[state.i];
-    if (state.i + 1 < state.s.length) {
-      state.i += 1;
-      state.at = Date.now();
-      const nk = newKey_();
-      state.m = askSigner_(state, nk, bytes);
-      saveRoute_(nk, state);
-      return { next: state.s[state.i].name, by: state.by, signed: who.name };
+    const props = PropertiesService.getScriptProperties();
+    props.deleteProperty('K:' + key); // one use
+    const who = d.s[d.i];
+    const c = client_(body);
+    const h = sha_(bytes);
+    logEv_(d, { e: 'signed', i: d.i, ip: c.ip, ua: c.ua, h: h });
+    callback_(d, 'signed', { signer: { name: who.name, email: who.email, key: who.key }, sha256: h });
+    if (d.i + 1 < d.s.length) {
+      d.i += 1; d.rem = 0;
+      d.key = newKey_();
+      askSigner_(d, bytes, false);
+      saveDoc_(d);
+      props.setProperty('K:' + d.key, d.ref);
+      return { next: d.s[d.i].name, by: d.by, signed: who.name, ref: d.ref };
     }
-    const blob = Utilities.newBlob(bytes, 'application/pdf', state.n);
+    d.status = 'done';
+    logEv_(d, { e: 'completed', h: h });
+    saveDoc_(d);
+    const record = recordText_(d, h);
+    const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
     // One copy each, never two (his words, 2026-12-26: "only one though not 2 duplicates"):
     // the reply on the email it came in on (or, for a PDF from anywhere else, a copy to you),
     // then each signer whose address has not had one already.
-    const owner = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+    const owner = String(d.owner || Session.getEffectiveUser().getEmail() || '').toLowerCase();
     const had = {};
     had[owner] = true;
-    if (state.o) {
-      const f = find_(state.o);
-      f.msg.reply(FINAL_TEXT, { attachments: [blob] });
+    if (d.o) {
+      const f = find_(d.o);
+      f.msg.reply(FINAL_TEXT + '\n\n' + record, { attachments: [blob] });
       f.msg.getThread().addLabel(doneLabel_());
       had[addressOf_(f.msg.getReplyTo() || f.msg.getFrom())] = true;
     } else if (owner) {
-      GmailApp.sendEmail(owner, 'Signed: ' + state.title, FINAL_TEXT, { attachments: [blob.copyBlob().setName(state.n)] });
+      GmailApp.sendEmail(owner, 'Signed: ' + d.title, FINAL_TEXT + '\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
     }
-    state.s.forEach(function (x) {
+    d.s.forEach(function (x) {
       const a = addressOf_(x.email);
       if (had[a]) return;
       had[a] = true;
       try {
-        GmailApp.sendEmail(x.email, 'Signed: ' + state.title,
-          'Everyone has signed "' + state.title + '". Your copy is attached.', { attachments: [blob.copyBlob().setName(state.n)] });
+        GmailApp.sendEmail(x.email, 'Signed: ' + d.title,
+          'Everyone has signed "' + d.title + '". Your copy is attached.\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
       } catch (e) { /* the finished copy is on the original email either way */ }
     });
-    return { done: true, by: state.by, signed: who.name };
+    callback_(d, 'completed', { sha256: h, name: d.n, pdf: Utilities.base64Encode(bytes), record: publicLog_(d) });
+    return { done: true, by: d.by, signed: who.name, ref: d.ref };
   } finally {
     lock.releaseLock();
   }
+}
+
+/** A signer will not sign: the sender is told, with their reason, and the link is used up. */
+function signerDecline_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const key = String(body.t || '');
+    const d = docByKey_(key);
+    PropertiesService.getScriptProperties().deleteProperty('K:' + key);
+    const who = d.s[d.i];
+    const reason = String(body.reason || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 500);
+    const c = client_(body);
+    d.status = 'declined';
+    logEv_(d, { e: 'declined', i: d.i, ip: c.ip, ua: c.ua, reason: reason });
+    saveDoc_(d);
+    const text = who.name + ' <' + who.email + '> declined to sign "' + d.title + '"' + (reason ? ': "' + reason + '"' : '.') + '\n\n' + recordText_(d, '');
+    if (d.o) {
+      try { find_(d.o).msg.reply(text); } catch (e) { GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, text); }
+    } else if (d.owner) {
+      GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, text);
+    }
+    callback_(d, 'declined', { signer: { name: who.name, email: who.email, key: who.key }, reason: reason });
+    return { declined: true, by: d.by };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** You cancel a document that is out for signing: the link stops working and the person whose
+ *  turn it was is told. */
+function void_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const d = loadDoc_(body.ref);
+    if (d.status !== 'out') return { status: d.status };
+    const who = d.s[d.i];
+    PropertiesService.getScriptProperties().deleteProperty('K:' + d.key);
+    d.status = 'void';
+    logEv_(d, { e: 'void' });
+    saveDoc_(d);
+    try {
+      GmailApp.sendEmail(who.email, 'Cancelled: ' + d.title, d.by + ' cancelled the request to sign "' + d.title + '". You do not need to do anything, and the link no longer works.');
+    } catch (e) { /* cancelled either way */ }
+    callback_(d, 'void', {});
+    return { status: 'void' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function summary_(d) {
+  const st = function (i) {
+    if (d.log.some(function (x) { return x.e === 'declined' && x.i === i; })) return 'declined';
+    if (d.log.some(function (x) { return x.e === 'signed' && x.i === i; })) return 'signed';
+    if (i === d.i && d.status === 'out') return d.log.some(function (x) { return x.e === 'opened' && x.i === i; }) ? 'opened' : 'sent';
+    return i > d.i ? 'waiting' : '';
+  };
+  const at = function (i, e) { const x = d.log.filter(function (y) { return y.e === e && y.i === i; }).pop(); return x ? x.at : 0; };
+  const dec = d.log.filter(function (x) { return x.e === 'declined'; }).pop();
+  return {
+    ref: d.ref, title: d.title, status: d.status, step: d.i + 1, of: d.s.length, at: d.at, last: d.last,
+    signers: d.s.map(function (x, i) { return { name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened') }; }),
+    reason: dec ? dec.reason || '' : '', reminded: d.log.filter(function (x) { return x.e === 'reminded'; }).length,
+    reminders: d.reminders !== false
+  };
+}
+
+/** Where your documents out for signing stand. */
+function status_(body) {
+  const refs = Array.isArray(body.refs) ? body.refs.slice(0, 50) : [];
+  return { docs: refs.map(function (r) { try { return summary_(loadDoc_(r)); } catch (e) { return { ref: r, status: 'gone' }; } }) };
+}
+
+/** A nudge now, by hand: the same link again, at most once an hour. */
+function remind_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const d = loadDoc_(body.ref);
+    if (d.status !== 'out') throw new Error('It is not waiting on anyone');
+    if (Date.now() - d.sentAt < 3600000) throw new Error('They were sent it less than an hour ago');
+    askSigner_(d, currentPdf_(d), true);
+    d.rem = (d.rem || 0) + 1;
+    saveDoc_(d);
+    return { to: d.s[d.i].email, name: d.s[d.i].name };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Runs by itself every 12 hours (made the first time you send a PDF on): anyone who has had
+ *  their link for 2 days without signing gets a reminder, at most 3 times. */
+function remindSigners() {
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('D:') !== 0) return;
+    try {
+      const d = JSON.parse(all[k]);
+      if (d.status !== 'out' || (d.rem || 0) >= MAX_REMINDERS) return;
+      if (Date.now() - d.sentAt < REMIND_AFTER_DAYS * 86400000) return;
+      askSigner_(d, currentPdf_(d), true);
+      d.rem = (d.rem || 0) + 1;
+      saveDoc_(d);
+    } catch (e) { /* the next run tries again */ }
+  });
 }
 
 /* ===================== Google Drive ===================== */
