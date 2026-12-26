@@ -308,3 +308,11 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
   padding: 10px 12px; font: 13px/1.45 system-ui, sans-serif; color: #0f172a; margin: 8px 0; max-height: 220px; overflow: auto; }
 .assist-acts { display: flex; gap: 8px; }
 .assist-acts button { flex: 1; min-width: 0; }
+
+/* Other signers (2026-12-26): their fields are shown, never filled from this phone */
+.gfield.other { pointer-events: none; border: 1.5px dashed #94a3b8; background: rgba(148, 163, 184, .12); animation: none; }
+.gfield.other .gtag { background: #e2e8f0; color: #334155; }
+.route-sheet .route-row { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; min-width: 0; }
+.route-sheet .route-who { font-size: 14px; font-weight: 600; color: #1f2937; }
+.route-sheet .route-row input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; }
+.route-sheet .route-note { font-weight: 400 !important; margin: 0 0 12px; }
