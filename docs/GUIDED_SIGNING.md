@@ -85,17 +85,21 @@ field over the signature line: its bottom edge on the line.
 
 ## 2. Deliver it to the Quick Sign Inbox
 
-The Inbox is a Google Apps Script running in the owner's own Gmail account
-(`apps-script/QuickSignInbox.gs`). It lists every email that:
+The Inbox is the signer's own Gmail. It is connected one of two ways: **Sign in
+with Google** in Quick Sign's Settings (anyone; see [SHARING.md](SHARING.md)),
+or a Google Apps Script deployed in that Gmail account
+(`apps-script/QuickSignInbox.gs`, the original setup). Either way it lists every
+email that:
 
 - is in that Gmail account (sent to it, or sent from it to itself),
 - has the word **`QuickSign`** in the subject (one word, any case),
 - has at least one **PDF attachment**,
-- is from the last **60 days**, among the newest **40** matching threads,
+- is from the last **60 days**, among the newest **40** matching emails,
 - and is not yet labelled **`QuickSign-Done`**.
 
-So, to send a document for signing: email the PDF **to the owner's own Gmail
-address** (the account the Inbox script is deployed in) with a subject like:
+So, to send a document for signing: email the PDF **to the signer's own Gmail
+address** (the account their Quick Sign Inbox is connected to) with a subject
+like:
 
 ```
 QuickSign: Sotrel Holdings LLC Operating Agreement
@@ -105,13 +109,17 @@ QuickSign: Trust package - Certification of Trust
 - One PDF per email is clearest; each PDF attachment shows as its own item, by
   its file name, so name files plainly (`Sotrel Holdings LLC - Operating Agreement.pdf`).
 - The email body is optional; the sender and subject show in the Inbox.
-- Keep each PDF under about 20 MB (the script refuses saves over 35 MB).
+- Keep each PDF under about 20 MB (the script refuses saves over 35 MB; Gmail
+  itself takes 25 MB an email).
 
 On the phone: open Quick Sign → **Inbox** (or **Waiting for you** on the home
 screen) → tap the document. Guided signing starts on the first field. After the
 last one, **✓ Complete** replies on the same email thread with the signed PDF
 attached and labels the thread `QuickSign-Done` (and saves it to Google Drive
-if that is turned on in Settings).
+if that is turned on in Settings). Complete sends once: a second tap does
+nothing while it is sending, a document already sent asks before sending
+again, and if the answer is lost after the reply went, Quick Sign checks and
+counts it as sent rather than sending it twice.
 
 A PDF shared into Quick Sign from another app (Share → Quick Sign), or opened
 with **Open a PDF**, gets the same guided signing; only Inbox documents have

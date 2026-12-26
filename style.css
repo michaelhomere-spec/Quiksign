@@ -302,3 +302,9 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .guide-pill { position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; max-width: calc(100% - 32px); bottom: calc(78px + env(safe-area-inset-bottom)); z-index: 21;
   background: #f59e0b; color: #111827; border: none; border-radius: 999px; padding: 10px 18px; font-weight: 700;
   box-shadow: 0 4px 14px rgba(15, 23, 42, .2); white-space: nowrap; }
+
+/* Your AI assistant card (2026-12-26) */
+.assist-text { white-space: pre-wrap; word-break: break-word; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
+  padding: 10px 12px; font: 13px/1.45 system-ui, sans-serif; color: #0f172a; margin: 8px 0; max-height: 220px; overflow: auto; }
+.assist-acts { display: flex; gap: 8px; }
+.assist-acts button { flex: 1; min-width: 0; }

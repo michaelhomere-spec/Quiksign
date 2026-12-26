@@ -41,6 +41,9 @@
   // window.QUICKSIGN_GOOGLE_CLIENT_ID; '' turns Sign in with Google off.)
   const GOOGLE_CLIENT_ID = window.QUICKSIGN_GOOGLE_CLIENT_ID ?? '1931387261-me5bnv8p7m21trbjl1lq2ohd39229nu3.apps.googleusercontent.com';
   const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  // The Inbox through Google sign-in (gmail.js, 2026-12-26) shares this sign-in and key.
+  const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
+  const inboxViaGoogle = () => { const c = QS.getInbox(); return !!(c && c.method === 'google'); };
   const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
   const API = 'https://www.googleapis.com/drive/v3';
   const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -65,13 +68,22 @@
 
   // ---------- Sign in with Google ----------
   const token = () => { const t = QS.readJSON(TOKEN_KEY); return t && t.token && t.exp > Date.now() + 60000 ? t.token : null; };
+  const tokenHas = (scope) => { const t = QS.readJSON(TOKEN_KEY); return !!(t && t.token && (!t.scope || t.scope.split(' ').includes(scope))); };
+  // Everything this phone uses Google for, so a fresh key covers all of it.
+  function scopesFor(then) {
+    const want = new Set();
+    if (then === 'inbox' || inboxViaGoogle()) want.add(GMAIL_SCOPE);
+    if (then !== 'inbox' || (viaGoogle() && get().on)) want.add(SCOPE);
+    return [...want].join(' ');
+  }
   function signIn({ silent = false, first = false, then = 'pending' } = {}) {
     const state = randomHex();
     QS.writeJSON(AUTH_KEY, { state, then, silent, at: Date.now() });
-    const q = new URLSearchParams({ client_id: GOOGLE_CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state });
+    const q = new URLSearchParams({ client_id: GOOGLE_CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'token', scope: scopesFor(then), include_granted_scopes: 'true', state });
     if (silent) q.set('prompt', 'none');
     else if (first) q.set('prompt', 'select_account');
-    if (get().email) q.set('login_hint', get().email);
+    const hint = get().email || (QS.getInbox() || {}).email;
+    if (hint) q.set('login_hint', hint);
     QS.hooks.go(AUTH_URL + '?' + q.toString());
   }
   // Google sends the person back here with #access_token=… or #error=…
@@ -84,21 +96,30 @@
     forget(AUTH_KEY);
     const tok = h.get('access_token');
     if (tok) {
-      QS.writeJSON(TOKEN_KEY, { token: tok, exp: Date.now() + (Number(h.get('expires_in')) || 3600) * 1000 });
+      QS.writeJSON(TOKEN_KEY, { token: tok, exp: Date.now() + (Number(h.get('expires_in')) || 3600) * 1000, scope: h.get('scope') || '' });
       return { ok: true, then: pend.then };
     }
     return { ok: false, error: h.get('error') || 'unknown', silent: pend.silent, then: pend.then };
   }
 
-  async function gapi(url, opts = {}) {
+  async function gapi(url, opts = {}, what = 'Google Drive') {
     const t = token();
     if (!t) throw signInError();
     const res = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
     if (res.status === 401) { forget(TOKEN_KEY); throw signInError(); }
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error((j.error && j.error.message) || 'Google Drive answered ' + res.status), { status: res.status });
+    if (res.status === 403 && what === 'Gmail' && !tokenHas(GMAIL_SCOPE)) throw signInError();
+    if (!res.ok) throw Object.assign(new Error((j.error && j.error.message) || what + ' answered ' + res.status), { status: res.status });
     return j;
   }
+  QS.google = {
+    ready: googleReady,
+    signIn,
+    api: (url, opts, what) => {
+      if (what === 'Gmail' && token() && !tokenHas(GMAIL_SCOPE)) return Promise.reject(signInError());
+      return gapi(url, opts, what);
+    }
+  };
   async function googleFolder() {
     const name = cleanFolder(folderOf());
     const d = get();
@@ -364,8 +385,11 @@
       btn('Stop saving to Drive', () => {
         if (!confirm('Stop saving to Google Drive on this phone? What is already in Drive stays there.')) return;
         const t = token();
-        if (t && methodOf() === 'google') fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
-        forget(TOKEN_KEY);
+        // The Inbox may use the same Google key (gmail.js): then the key stays.
+        if (!inboxViaGoogle()) {
+          if (t && methodOf() === 'google') fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
+          forget(TOKEN_KEY);
+        }
         set({ on: false, method: '', folderId: '' }); render(); toast('Stopped saving to Drive');
       }, 'ghost wide danger-btn'));
   }
@@ -410,11 +434,65 @@
     }
   }
 
+  // The Inbox (2026-12-26): Sign in with Google (anyone he shares Quick Sign with: their own
+  // Gmail, on their own phone), or a Gmail Apps Script (his own setup, unchanged).
   function inboxCard() {
     const cfg = QS.getInbox();
-    return card('Gmail Inbox',
-      p(cfg ? 'Connected. PDFs emailed to you with "QuickSign" in the subject show in Waiting for you.' : 'Not connected. Connect it to sign PDFs that are emailed to you and send them back.'),
-      btn(cfg ? 'Inbox connection settings' : 'Connect the Gmail Inbox', () => QS.openConnect(), 'wide'));
+    if (cfg && cfg.method === 'google') {
+      return card('Gmail Inbox',
+        p(`Connected: ${cfg.email || 'your Gmail'}. PDFs emailed to you with "QuickSign" in the subject show in Waiting for you, and Complete replies from your Gmail.`),
+        btn('Disconnect the Inbox', () => {
+          if (!confirm('Disconnect the Inbox on this phone? Your email is not touched.')) return;
+          forget('qs.inbox');
+          // Drive may still use the same Google key; if not, Google is told to forget it.
+          if (!(viaGoogle() && get().on)) {
+            const t = token();
+            if (t) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
+            forget(TOKEN_KEY);
+          }
+          render(); toast('Inbox disconnected');
+        }, 'ghost wide'));
+    }
+    if (cfg) {
+      return card('Gmail Inbox',
+        p('Connected through your Gmail script. PDFs emailed to you with "QuickSign" in the subject show in Waiting for you.'),
+        btn('Inbox connection settings', () => QS.openConnect(), 'wide'));
+    }
+    const c = card('Gmail Inbox',
+      p('Sign PDFs that are emailed to you and send them back signed, from your own Gmail.'));
+    if (googleReady()) {
+      c.append(btn('Sign in with Google', () => signIn({ first: true, then: 'inbox' }), 'primary wide'),
+        p('Quick Sign reads only emails with "QuickSign" in the subject, and replies on the same thread when you tap Complete. It all happens on this phone: nothing goes through anyone else.'));
+    }
+    c.append(btn('Use a Gmail script instead (advanced)', () => QS.openConnect(), 'ghost wide'));
+    return c;
+  }
+
+  // For their AI assistant (2026-12-26, his ask: "an option so they can hook it up to their own
+  // personal AI agents the same way mine sends PDFs in and gets signed copies back"). The
+  // assistant needs nothing but email: it sends the PDF to their Gmail with "QuickSign" in
+  // the subject and reads the signed reply on the same thread. This card gives the words to
+  // paste into it, with their own address.
+  const GUIDE_URL = 'https://github.com/michaelhomere-spec/Quiksign/blob/main/docs/GUIDED_SIGNING.md';
+  function assistantText(email) {
+    return 'When you need me to sign a PDF, send it to my Quick Sign inbox:\n' +
+      `- Email it to ${email || 'my Gmail address'} with "QuickSign" in the subject, for example "QuickSign: Lease for 12 Main St". Attach the PDF.\n` +
+      '- Mark where I sign with PDF form fields whose names start with sig_ (my signature), init_ (my initials) or date_ (today\'s date), e.g. sig_tenant_1. Quick Sign takes me to each one in order.\n' +
+      '- Fields for anyone else must not start with sig_, init_ or date_ (e.g. witness_sig_1).\n' +
+      '- When I finish, the signed PDF comes back as a reply on the same email thread.\n' +
+      `Full details: ${GUIDE_URL}`;
+  }
+  function assistantCard() {
+    const cfg = QS.getInbox();
+    if (!cfg) return null;
+    const text = assistantText(cfg.email || '');
+    const pre = el('pre', 'assist-text', text);
+    const row = el('div', 'assist-acts');
+    row.append(btn('Copy', () => copy(text, 'Copied. Paste it into your AI assistant'), 'primary'));
+    if (navigator.share) row.append(btn('Share', async () => { try { await navigator.share({ title: 'Quick Sign for my AI assistant', text }); } catch (e) { /* cancelled */ } }));
+    return card('Your AI assistant',
+      p('Your assistant can send you PDFs to sign and get the signed copies back, by email. Paste this into it once:'),
+      pre, row);
   }
 
   // ---------- Share Quick Sign (2026-12-08) ----------
@@ -426,7 +504,8 @@
   const SITE_URL = 'https://michaelhomere-spec.github.io/Quiksign/';
   const SHARE_TEXT = 'Quick Sign: sign, fill and scan PDFs on your phone.\n\n' +
     'Android: install the app from ' + APK_URL + ' (your phone asks you to allow the install).\n\n' +
-    'iPhone: open ' + SITE_URL + ' in Safari, tap Share, then Add to Home Screen.';
+    'iPhone: open ' + SITE_URL + ' in Safari, tap Share, then Add to Home Screen.\n\n' +
+    'Then in Quick Sign: Settings (the gear) → Gmail Inbox → Sign in with Google.';
   async function shareApp() {
     if (navigator.share) {
       try { await navigator.share({ title: 'Quick Sign', text: SHARE_TEXT }); return; }
@@ -457,7 +536,7 @@
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
-    body.append(driveCard(), inboxCard(), shareCard());
+    body.append(...[driveCard(), inboxCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;
@@ -467,6 +546,18 @@
     const back = readReturn();
     if (!back) {
       if (viaGoogle() && get().on && token()) sendPending(); // saves left waiting while signed in elsewhere
+      return;
+    }
+    if (back.ok && back.then === 'inbox') {
+      try {
+        if (!tokenHas(GMAIL_SCOPE)) throw new Error('Google did not give Quick Sign access to Gmail. Sign in again and allow Gmail on Google\'s screen.');
+        const email = await QS.gmail.connected();
+        toast('Inbox connected: ' + email, 3500);
+        QS.show('inbox'); if (QS.refreshInboxList) QS.refreshInboxList();
+      } catch (e) {
+        openSettings();
+        toast('The Inbox was not connected: ' + e.message, 9000);
+      }
       return;
     }
     if (back.ok) {
@@ -489,6 +580,10 @@
       return;
     }
     openSettings();
+    if (back.then === 'inbox') {
+      toast(back.error === 'access_denied' ? 'The Inbox was not connected: Google sign-in was cancelled.' : 'Google sign-in did not finish: ' + back.error, 8000);
+      return;
+    }
     lastError = back.error === 'access_denied' ? 'Google Drive was not connected: Google sign-in was cancelled.' : 'Google sign-in did not finish: ' + back.error;
     render();
   })();
