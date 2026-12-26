@@ -320,6 +320,33 @@ export or complete. If Drive refuses (full, or the script's Drive permission
 is gone), the finished copy still goes out by email and the record says it was
 not saved.
 
+### Signing links by text message (through BlueKeys)
+
+Each signer can also get their signing link by text, from the BlueKeys number,
+as well as by email. Gmail-script Inbox only.
+
+- **Set up once:** in BlueKeys, Settings → Notifications → **Quick Sign: text
+  the signing link** → Make a code → Copy. In Quick Sign, Settings → **Text
+  signing links** → paste → Turn on text links. The code is kept by your Gmail
+  script (never on the phone); Turn off forgets it. A new code in BlueKeys
+  switches the old one off.
+- **Per signer:** "Who signs next" has a **Mobile** box under each email. The
+  email's Signers line can carry it after the address:
+  `Signers: 1 Rasheed Brown <r@example.com> (973) 555-0123, 2 Michael Homere <m@example.com>`.
+  A US mobile number only; anything else is refused before anything is sent.
+  A number is remembered on the phone by its email address, never by "signer 1".
+- **What they get:** "Sotrel Management: Michael Homere asks you to sign
+  "Lease ...". Open it here: <link> Reply STOP to opt out." (BlueKeys writes
+  the words; reminders say "reminder"). The email still goes. About 2 cents a
+  text (2 segments), on the BlueKeys Twilio bill; BlueKeys texts at most 40 a
+  day and 5 to one number, and never to a number that texted STOP.
+- **The record says what happened:** "was texted the link", or "was not texted
+  the link" with BlueKeys' reason (STOP, a wrong code, BlueKeys unreachable).
+  Status shows "texted to …0123" (the last 4 digits only); other signers never
+  see anyone's number.
+- The script calls BlueKeys over the internet for this, so after the update
+  Google asks you to allow external requests. It reports `v: 6`.
+
 ### Starting a request from another system (BlueKeys)
 
 A system that holds the script's address and private key can start a request
@@ -331,7 +358,7 @@ itself, the same way the app does, with a POST of `text/plain` JSON:
   "url": "<the script's Web app URL>", "by": "Sotrel Management",
   "pdf": "<base64 PDF>",
   "next": [ { "key": "signer1", "name": "Tagesia Rhodes", "email": "t@example.com" },
-            { "key": "signer2", "name": "Michael Homere", "email": "michael@example.com" } ],
+            { "key": "signer2", "name": "Michael Homere", "email": "michael@example.com", "phone": "9735550123" } ],
   "callback": { "url": "https://<system>/quicksign-webhook", "secret": "<shared secret>", "tag": "lease:<id>" } }
 ```
 
@@ -348,7 +375,8 @@ reply to, the finished copy goes to the script owner's Gmail and to each signer.
 "Everyone has signed" and a PDF attached. A reply with only "Signed and
 completed in Quick Sign" means it was sent back without the other signers.
 
-The Gmail script needs the version from 2026-12-26 for this (it answers `ping`
+A signer's optional `phone` (a US mobile number) is texted the link too, once
+the BlueKeys code is set (above; `v: 6`). The Gmail script needs the version from 2026-12-26 for this (it answers `ping`
 with `v: 5`; `v: 4` does all of it but file the finished copy in Drive; `v: 3`
 sends to other signers without the record, decline, cancel, status or
 reminders). An older script refuses, nothing is sent, and Settings → Gmail

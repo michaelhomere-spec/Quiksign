@@ -953,17 +953,30 @@
   // of each name is the prefix of that person's fields (remi_sig_1). One with no address can
   // be given one on the phone; one left blank is skipped and their fields stay empty.
   const capWord = (w) => { const m = String(w || '').match(/^signer(\d+)$/); return m ? `Signer ${m[1]}` : String(w || '').charAt(0).toUpperCase() + String(w || '').slice(1); };
+  // A US mobile number, as ten digits, or '' (texting the signing link, 2026-12-26).
+  const PHONE_IN_TEXT = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/;
+  function usMobile(v) {
+    let d = String(v || '').replace(/\D/g, '');
+    if (d.length === 11 && d[0] === '1') d = d.slice(1);
+    return /^[2-9]\d{2}[2-9]\d{6}$/.test(d) ? d : '';
+  }
+  const phoneWords = (d) => d ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : '';
   function parseSigners(text) {
     const m = String(text || '').match(/^[ \t>*-]*signers?(?:\s+after\s+me)?\s*[:\-]\s*(.+)$/im);
     if (!m) return [];
     return m[1].split(/\s*[,;]\s*|\s+and\s+/i).map((part) => {
       const em = part.match(/<?([^\s<>@,;"']+@[^\s<>@,;"']+\.[a-z]{2,})>?/i);
-      let name = part.replace(em ? em[0] : '', ' ').replace(/[:()"<>]/g, ' ').replace(/\s+/g, ' ').trim();
+      // A mobile number after the address (2026-12-26): "Remi <remi@x.com> (973) 555-0123".
+      let rest = part.replace(em ? em[0] : '', ' ');
+      const ph = rest.match(PHONE_IN_TEXT);
+      const phone = ph ? usMobile(ph[0]) : '';
+      if (ph && phone) rest = rest.replace(ph[0], ' ');
+      let name = rest.replace(/[:()"<>]/g, ' ').replace(/\s+/g, ' ').trim();
       // A number in front is a numbered signer (BlueKeys' signer 1, 2, 3): "1 Tagesia Rhodes <...>".
       const num = name.match(/^(?:signer\s*)?#?(\d{1,2})[.)]?\s*(.*)$/i);
-      if (num) { name = num[2].trim(); return { key: 'signer' + Number(num[1]), name: name || `Signer ${Number(num[1])}`, email: em ? em[1] : '' }; }
+      if (num) { name = num[2].trim(); return { key: 'signer' + Number(num[1]), name: name || `Signer ${Number(num[1])}`, email: em ? em[1] : '', phone }; }
       const key = (name.split(' ')[0] || (em ? em[1].split('@')[0] : '')).toLowerCase().replace(/[^a-z0-9]/g, '');
-      return key ? { key, name: name || capWord(key), email: em ? em[1] : '' } : null;
+      return key ? { key, name: name || capWord(key), email: em ? em[1] : '', phone } : null;
     }).filter(Boolean);
   }
   const listedSigners = () => (docSign ? (docSign.signers || []) : parseSigners(docInbox && docInbox.note));
@@ -1000,13 +1013,17 @@
     items.forEach((it) => { if (it.type === 'slot') bump(it.who); });
     const listed = listedSigners(), byKey = new Map(listed.map((x) => [x.key, x]));
     const remembered = readJSON('qs.signerEmails', {}) || {};
+    const phones = readJSON('qs.signerPhones', {}) || {};
     const seen = new Set(), out = [];
     // set: someone added in the app, who signs even with no spot marked for them.
     const add = (who, name, email, set) => {
       if (seen.has(who) || (!set && !counts.has(who))) return;
       seen.add(who);
       const l = byKey.get(who) || {};
-      out.push({ key: who, name: name || l.name || capWord(who), email: email || l.email || remembered[who] || '', count: counts.get(who) || 0, set: !!set });
+      const addr = email || l.email || remembered[who] || '';
+      // A number is remembered by its email address, never by signer slot: "signer 1" is a
+      // different tenant on every lease, and a text must not go to last month's tenant.
+      out.push({ key: who, name: name || l.name || capWord(who), email: addr, phone: l.phone || phones[addr.toLowerCase()] || '', count: counts.get(who) || 0, set: !!set });
     };
     docSigners.forEach((x) => add(x.key, x.name, x.email, true));
     listed.forEach((x) => add(x.key, x.name, x.email, false));
@@ -1951,7 +1968,7 @@
       busy(route ? `Sending to ${route.next[0].name}…` : 'Sending back…');
       out = await buildPdf(route ? { slots: true } : {});
       const body = route
-        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email }) => ({ key: k, name, email })), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
+        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone }) => ({ key: k, name, email, ...(phone ? { phone } : {}) })), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key };
       let ref = '';
       try {
@@ -2013,11 +2030,16 @@
           inp.setAttribute('aria-label', 'Email for ' + x.name);
           const me = String((getInbox() || {}).email || '').toLowerCase();
           const you = me && x.email.toLowerCase() === me ? ' (you)' : '';
-          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp);
+          // A mobile number too (optional): they are also texted the link from your BlueKeys number.
+          const tel = el('input');
+          tel.type = 'tel'; tel.placeholder = 'Mobile, to text the link too (optional)'; tel.value = phoneWords(x.phone); tel.autocomplete = 'off';
+          tel.className = 'route-tel'; tel.setAttribute('aria-label', 'Mobile number for ' + x.name);
+          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel);
           cardEl.append(row);
-          inputs.push({ x, inp });
+          inputs.push({ x, inp, tel });
         });
-        cardEl.append(el('p', 'muted small route-note', 'Anyone left blank is skipped, and their fields stay empty.'));
+        cardEl.append(el('p', 'muted small route-note', 'Anyone left blank is skipped, and their fields stay empty.' +
+          (readJSON('qs.textOn') ? ' A mobile number gets the link by text too, from your BlueKeys number.' : ' A mobile number is texted the link once the BlueKeys code is in Settings → Text signing links.')));
         const byRow = el('label', 'route-row');
         const by = el('input'); by.id = 'routeBy'; by.placeholder = 'Your name'; by.value = readJSON('qs.myName', '') || '';
         byRow.append(el('span', 'route-who', 'Your name, as they see it'), by);
@@ -2027,13 +2049,17 @@
       const okEmail = (v) => /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v.trim());
       const col = el('div', 'col');
       const send = btn('', () => {
-        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp }) => ({ ...x, email: inp.value.trim() }));
+        const badTel = inputs.find(({ tel }) => tel && tel.value.trim() && !usMobile(tel.value));
+        if (badTel) { toast(`That is not a US mobile number: ${badTel.tel.value.trim()}`); return; }
+        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : '') }));
         if (!next.length) return;
         const bad = inputs.find(({ inp }) => inp.value.trim() && !okEmail(inp.value));
         if (bad) { toast(`That is not an email address: ${bad.inp.value.trim()}`); return; }
         const remembered = readJSON('qs.signerEmails', {}) || {};
-        next.forEach((x) => { remembered[x.key] = x.email; });
+        const phones = readJSON('qs.signerPhones', {}) || {};
+        next.forEach((x) => { remembered[x.key] = x.email; const a = x.email.toLowerCase(); if (x.phone) phones[a] = x.phone; else delete phones[a]; });
         writeJSON('qs.signerEmails', remembered);
+        writeJSON('qs.signerPhones', phones);
         const byName = inputs.by.value.trim().slice(0, 80);
         writeJSON('qs.myName', byName);
         close({ next, by: byName });
@@ -2346,7 +2372,9 @@
         const r = el('div', 'out-signer');
         const st = x.state === 'signed' ? `✓ Signed ${utc(x.signed)}` : x.state === 'declined' ? `✕ Declined${s.reason ? ': "' + s.reason + '"' : ''}`
           : x.state === 'opened' ? `Opened ${utc(x.opened)}, not signed yet` : x.state === 'sent' ? 'Sent the link, not opened yet' : 'Waiting for the signers before';
-        r.append(el('b', null, `${i + 1}. ${x.name}`), el('span', 'muted small', x.email), el('span', 'small', st));
+        // Texted the link too (2026-12-26): the last 4 digits of the number, from the script.
+        const tx = x.texted ? ` · texted to …${x.phone || ''} ${utc(x.texted)}` : '';
+        r.append(el('b', null, `${i + 1}. ${x.name}`), el('span', 'muted small', x.email + tx), el('span', 'small', st));
         cardEl.append(r);
       });
       if (s.status === 'done') cardEl.append(el('p', 'muted small route-note', 'Everyone has signed. The finished copy and its signing record went out by email.'));

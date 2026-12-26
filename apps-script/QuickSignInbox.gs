@@ -20,6 +20,12 @@
  *     the PDF came in on (or to you, for a PDF that came from somewhere else), and each
  *     signer gets one copy. Each link works for one signer, once, for 30 days.
  *
+ *   - Text-message signing links (added 2026-12-26): give a signer a US mobile number and,
+ *     once you paste the code from BlueKeys (Settings -> Notifications -> "Quick Sign: text the
+ *     signing link") into Quick Sign's Settings, they are also texted their link from your
+ *     BlueKeys number. The email still goes; a text that cannot go is written in the record.
+ *     For that, the script calls BlueKeys over the internet, and Google asks you to allow it.
+ *
  *   - Each of those documents keeps a signing record (who was sent it, opened it, signed or
  *     declined, when by Google's clock, the IP and device their browser reported, and a
  *     SHA-256 fingerprint of each version); it goes out with the finished copy. You can see
@@ -43,7 +49,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 5;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property (2026-12-26)
+const VERSION = 6;                 // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys (2026-12-26)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -106,7 +112,7 @@ function doGet(e) {
   }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
-    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION });
+    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_() });
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
     if (p.action === 'drive') return json_(Object.assign({ ok: true }, drive_(p.folder)));
@@ -131,6 +137,7 @@ function doPost(e) {
     if (body.action === 'void') return json_(Object.assign({ ok: true }, void_(body)));
     if (body.action === 'remind') return json_(Object.assign({ ok: true }, remind_(body)));
     if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
+    if (body.action === 'textlink') return json_(Object.assign({ ok: true }, textLink_(body)));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -276,7 +283,16 @@ function signerList_(next) {
     if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Error('Not an email address: ' + email);
     const key = String(x.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
     const name = String(x.name || key || email).replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
-    return { key: key, name: name, email: email };
+    const out = { key: key, name: name, email: email };
+    // A mobile number to text the link to (optional): ten digits, a US number.
+    const raw = String(x && x.phone || '').trim();
+    if (raw) {
+      let digits = raw.replace(/\D/g, '');
+      if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+      if (!/^[2-9]\d{2}[2-9]\d{6}$/.test(digits)) throw new Error('Not a US mobile number: ' + raw);
+      out.p = digits;
+    }
+    return out;
   });
 }
 
@@ -399,7 +415,55 @@ function askSigner_(d, bytes, reminder) {
   d.m = sent.getId();
   d.sentAt = Date.now();
   logEv_(d, { e: reminder ? 'reminded' : 'sent', i: d.i, h: sha_(bytes) });
+  textSigner_(d, link, reminder);
   return d.m;
+}
+
+/* ----- text-message signing links, through BlueKeys (2026-12-26) ----- */
+
+// The code BlueKeys shows once: its texting address, then # and the key. Only its own
+// address shape is accepted, so the script never sends a signing link anywhere else.
+const TEXT_CODE = /^(https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\/quicksign-text)#([A-Za-z0-9_-]{40,64})$/;
+
+function textConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const url = props.getProperty('TEXT_URL'), key = props.getProperty('TEXT_KEY');
+  return url && key ? { url: url, key: key } : null;
+}
+
+/** Settings: save the code from BlueKeys, or turn texting off. */
+function textLink_(body) {
+  const props = PropertiesService.getScriptProperties();
+  if (body.off === true) { props.deleteProperty('TEXT_URL'); props.deleteProperty('TEXT_KEY'); return { on: false }; }
+  const m = String(body.code || '').trim().match(TEXT_CODE);
+  if (!m) throw new Error('That is not the code from BlueKeys. Copy it again from BlueKeys: Settings, Notifications, Quick Sign: text the signing link');
+  props.setProperty('TEXT_URL', m[1]);
+  props.setProperty('TEXT_KEY', m[2]);
+  return { on: true };
+}
+
+/** Texts the signer their link too, when they have a mobile number and texting is set up. Never throws: the email is the request. */
+function textSigner_(d, link, reminder) {
+  const who = d.s[d.i];
+  if (!who || !who.p) return;
+  const cfg = textConfig_();
+  if (!cfg) { logEv_(d, { e: 'nottexted', i: d.i, reason: 'texting is not set up in Quick Sign Settings' }); return; }
+  let reason = '';
+  try {
+    const res = UrlFetchApp.fetch(cfg.url, {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'x-quicksign-key': cfg.key },
+      payload: JSON.stringify({ to: who.p, by: d.by, title: d.title, url: link, reminder: !!reminder })
+    });
+    let j = null;
+    try { j = JSON.parse(res.getContentText()); } catch (e) { /* not JSON */ }
+    if (res.getResponseCode() === 200 && j && j.ok) { logEv_(d, { e: 'texted', i: d.i }); return; }
+    if (res.getResponseCode() === 404) reason = 'BlueKeys did not recognise the code (it may have been switched off); paste a new one in Settings';
+    else reason = String(j && j.error || ('BlueKeys answered ' + res.getResponseCode()));
+  } catch (e) {
+    reason = 'could not reach BlueKeys: ' + String(e && e.message || e);
+  }
+  logEv_(d, { e: 'nottexted', i: d.i, reason: reason.slice(0, 160) });
 }
 
 function currentPdf_(d) {
@@ -499,7 +563,7 @@ function signerGet_(key, p) {
 function recordText_(d, finalHash) {
   const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
   const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive' }[x.e] || x.e;
+    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link' }[x.e] || x.e;
     return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled)$/.test(x.e) ? what : x.name + ' <' + x.email + '> ' + what) +
       (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
   });
@@ -646,7 +710,7 @@ function summary_(d) {
   const dec = d.log.filter(function (x) { return x.e === 'declined'; }).pop();
   return {
     ref: d.ref, title: d.title, status: d.status, step: d.i + 1, of: d.s.length, at: d.at, last: d.last,
-    signers: d.s.map(function (x, i) { return { name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened') }; }),
+    signers: d.s.map(function (x, i) { return { name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened'), texted: at(i, 'texted'), phone: x.p ? x.p.slice(-4) : '' }; }),
     reason: dec ? dec.reason || '' : '', reminded: d.log.filter(function (x) { return x.e === 'reminded'; }).length,
     reminders: d.reminders !== false
   };

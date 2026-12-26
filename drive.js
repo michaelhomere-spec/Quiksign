@@ -335,7 +335,7 @@
 
   // ---------- Settings ----------
   let editingFolder = false, busyNow = '', lastError = '', wantScript = false;
-  function openSettings() { editingFolder = false; lastError = ''; wantScript = false; QS.show('settings'); render(); }
+  function openSettings() { editingFolder = false; lastError = ''; wantScript = false; textChecked = false; QS.show('settings'); render(); }
   $('settingsBtn').onclick = openSettings;
   $('settingsBack').onclick = () => QS.show('home');
 
@@ -617,11 +617,63 @@
       row('iPhone or computer', 'The website: in Safari, Share → Add to Home Screen', SITE_URL));
   }
 
+  // Text signing links through BlueKeys (2026-12-26, "All of them", item 5): the code BlueKeys
+  // shows once (Settings → Notifications → "Quick Sign: text the signing link") is pasted
+  // here and kept by his Gmail script, never on this phone. Then a signer given a mobile
+  // number is also texted their link from his BlueKeys number. Script Inbox only.
+  let textChecked = false, textOld = false;
+  function textCard() {
+    const cfg = QS.getInbox();
+    if (!cfg || cfg.method === 'google') return null;
+    if (!textChecked) {
+      textChecked = true;
+      QS.api('ping').then((j) => {
+        const on = !!j.text;
+        textOld = !(j.v >= 6);
+        if (on !== !!QS.readJSON('qs.textOn') || textOld) { QS.writeJSON('qs.textOn', on); render(); }
+      }).catch(() => {});
+    }
+    const on = !!QS.readJSON('qs.textOn');
+    const c = card('Text signing links',
+      p(on ? 'On. A signer you give a mobile number also gets their signing link by text, from your BlueKeys number. The email still goes too.'
+        : 'Send each signer their link by text as well as by email, from your BlueKeys number. Get the code in BlueKeys: Settings → Notifications → "Quick Sign: text the signing link", then paste it here.'),
+      p('About 2 cents a text, on your BlueKeys (Twilio) bill. A signer who replied STOP to your BlueKeys number is not texted.', 'set-text muted'));
+    c.dataset.textCard = on ? 'on' : 'off';
+    if (textOld) {
+      c.append(p('Your Gmail script needs one update first. The Web app address stays the same.', 'set-text err'), updateSteps('inbox'),
+        btn('Copy the updated script', copyScript, 'primary wide'), link('Open script.google.com', APPS_SCRIPT_HOME));
+      return c;
+    }
+    const input = el('input'); input.id = 'textCode'; input.autocomplete = 'off'; input.spellcheck = false;
+    input.placeholder = 'Paste the code from BlueKeys';
+    const fld = el('label', 'fld'); fld.append(document.createTextNode(on ? 'New code from BlueKeys' : 'Code from BlueKeys'), input);
+    c.append(fld, btn(on ? 'Use the new code' : 'Turn on text links', async () => {
+      const code = input.value.trim();
+      if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\/quicksign-text#[A-Za-z0-9_-]{40,64}$/.test(code)) {
+        toast('That is not the code from BlueKeys. In BlueKeys: Settings → Notifications → Quick Sign: text the signing link → Make a code, then Copy.', 8000);
+        return;
+      }
+      try {
+        await QS.apiPost({ action: 'textlink', code });
+        QS.writeJSON('qs.textOn', true); input.value = '';
+        render(); toast('Text links are on', 3000);
+      } catch (e) {
+        if (/unknown action/i.test(String(e.message))) { textOld = true; render(); return; }
+        toast('Could not save it: ' + e.message, 6000);
+      }
+    }, 'primary wide'));
+    if (on) c.append(btn('Turn off text links', async () => {
+      try { await QS.apiPost({ action: 'textlink', off: true }); QS.writeJSON('qs.textOn', false); render(); toast('Text links are off'); }
+      catch (e) { toast('Could not turn it off: ' + e.message, 6000); }
+    }, 'ghost wide'));
+    return c;
+  }
+
   function render() {
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
-    body.append(...[driveCard(), inboxCard(), assistantCard(), shareCard()].filter(Boolean));
+    body.append(...[driveCard(), inboxCard(), textCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;

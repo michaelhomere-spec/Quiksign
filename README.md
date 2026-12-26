@@ -65,6 +65,8 @@ GitHub Pages: Settings → Pages → Source: *Deploy from a branch* → `main` /
 ## Inbox (DocuSign-style signing requests)
 An assistant (or anyone) emails a PDF to your Gmail with **QuickSign** in the subject. It shows up under **📥 Inbox** in the app. Sign it, tap **✓ Complete**, and the signed PDF is sent back as a reply on the same email thread.
 
+**Text links** (2026-12-26): with the code from BlueKeys pasted in Settings → Text signing links, a signer given a mobile number also gets their signing link by text from the BlueKeys number (about 2 cents a text). [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#signing-links-by-text-message-through-bluekeys).
+
 **Sign now link** (2026-12-26): the email can carry `https://michaelhomere-spec.github.io/Quiksign/#inbox=<file name, URL-encoded>`. Tapping it opens that document straight in Quick Sign, ready to sign: the newest unsigned Inbox PDF with that file name (else that subject). The link holds only the file name; the Inbox key stays on the phone. Details: [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#a-sign-now-link-in-the-email).
 
 **Other signers on the same PDF** (2026-12-26, Gmail script only): fields named `remi_sig_1` are Remi's, and a `Signers: Remi Gill <remi@example.com>` line in the email gives her address and the order. After you sign, Complete sends the same PDF to Remi with a link that opens Quick Sign in her browser (no app or account); after the last signer, the finished PDF is the reply on the original thread, and each signer gets one copy. For any PDF, **Tools → Signers & order** sets signer 1, 2, 3… with their emails and marks where each signs, then **✉ Send**. Details: [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#3-other-signers-on-the-same-pdf).
