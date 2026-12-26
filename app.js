@@ -979,6 +979,17 @@
       return key ? { key, name: name || capWord(key), email: em ? em[1] : '', phone } : null;
     }).filter(Boolean);
   }
+  // People who only get the finished copy (2026-12-26): a "Copies:" (or "CC:") line in the email.
+  function parseCopies(text) {
+    const m = String(text || '').match(/^[ \t>*-]*(?:copies|copy to|cc)\s*[:\-]\s*(.+)$/im);
+    if (!m) return [];
+    return m[1].split(/\s*[,;]\s*|\s+and\s+/i).map((part) => {
+      const em = part.match(/<?([^\s<>@,;"']+@[^\s<>@,;"']+\.[a-z]{2,})>?/i);
+      if (!em) return null;
+      const name = part.replace(em[0], ' ').replace(/[:()"<>]/g, ' ').replace(/\s+/g, ' ').trim();
+      return { name: name || em[1], email: em[1] };
+    }).filter(Boolean);
+  }
   const listedSigners = () => (docSign ? (docSign.signers || []) : parseSigners(docInbox && docInbox.note));
   function signerNames() {
     const out = {};
@@ -1974,7 +1985,7 @@
         if (sealIt) { try { out = await prepareSeal(out); } catch (e) { sealIt = false; console.warn('Quick Sign: no seal slot', e); } }
       }
       const body = route
-        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone }) => ({ key: k, name, email, ...(phone ? { phone } : {}) })), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
+        ? { action: 'route', id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}) };
       let ref = '';
       try {
@@ -2040,10 +2051,30 @@
           const tel = el('input');
           tel.type = 'tel'; tel.placeholder = 'Mobile, to text the link too (optional)'; tel.value = phoneWords(x.phone); tel.autocomplete = 'off';
           tel.className = 'route-tel'; tel.setAttribute('aria-label', 'Mobile number for ' + x.name);
-          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel);
+          const code = el('input');
+          code.placeholder = 'Access code they must type (optional)'; code.autocomplete = 'off'; code.autocapitalize = 'off'; code.spellcheck = false;
+          code.className = 'route-code'; code.setAttribute('aria-label', 'Access code for ' + x.name);
+          row.append(el('span', 'route-who', `${x.name}${you} · ${x.count ? fieldsWord(x.count) : 'no spot marked'}`), inp, tel, code);
           cardEl.append(row);
-          inputs.push({ x, inp, tel });
+          inputs.push({ x, inp, tel, code });
         });
+        // Copies: people who get the finished PDF and never sign (his CPA, a housing authority).
+        const copies = el('div', 'route-copies');
+        const copyRows = [];
+        const addCopy = (c = { name: '', email: '' }) => {
+          const r = el('div', 'route-row route-copy');
+          const nm = el('input'); nm.placeholder = 'Name'; nm.value = c.name || ''; nm.setAttribute('aria-label', 'Name of the person who gets a copy');
+          const em = el('input'); em.type = 'email'; em.placeholder = 'Email address'; em.value = c.email || ''; em.autocomplete = 'off'; em.setAttribute('aria-label', 'Email of the person who gets a copy');
+          const rm = el('button', 'row-del'); rm.type = 'button'; rm.innerHTML = ICONS.x; rm.setAttribute('aria-label', 'Remove this copy');
+          const entry = { nm, em, r };
+          rm.onclick = () => { r.remove(); copyRows.splice(copyRows.indexOf(entry), 1); };
+          const line = el('div', 'route-copy-line'); line.append(nm, rm);
+          r.append(line, em); copies.append(r); copyRows.push(entry);
+        };
+        cardEl.append(el('span', 'route-who', 'Copies (they get the finished PDF, they do not sign)'), copies);
+        parseCopies(docInbox && docInbox.note).forEach(addCopy);
+        cardEl.append(btn('+ Add someone who gets a copy', () => addCopy(), 'ghost small route-add-copy'));
+        inputs.copies = copyRows;
         cardEl.append(el('p', 'muted small route-note', 'Anyone left blank is skipped, and their fields stay empty.' +
           (readJSON('qs.textOn') ? ' A mobile number gets the link by text too, from your BlueKeys number.' : ' A mobile number is texted the link once the BlueKeys code is in Settings → Text signing links.')));
         const byRow = el('label', 'route-row');
@@ -2057,7 +2088,12 @@
       const send = btn('', () => {
         const badTel = inputs.find(({ tel }) => tel && tel.value.trim() && !usMobile(tel.value));
         if (badTel) { toast(`That is not a US mobile number: ${badTel.tel.value.trim()}`); return; }
-        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : '') }));
+        const badCode = inputs.find(({ code }) => code && code.value.trim() && !/^[A-Za-z0-9-]{4,20}$/.test(code.value.trim()));
+        if (badCode) { toast('An access code is 4 to 20 letters or numbers, no spaces.'); return; }
+        const cc = (inputs.copies || []).filter((c) => c.em.value.trim()).map((c) => ({ name: c.nm.value.trim().slice(0, 80) || c.em.value.trim(), email: c.em.value.trim() }));
+        const badCc = cc.find((c) => !okEmail(c.email));
+        if (badCc) { toast(`That is not an email address: ${badCc.email}`); return; }
+        const next = inputs.filter(({ inp }) => okEmail(inp.value)).map(({ x, inp, tel, code }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '' }));
         if (!next.length) return;
         const bad = inputs.find(({ inp }) => inp.value.trim() && !okEmail(inp.value));
         if (bad) { toast(`That is not an email address: ${bad.inp.value.trim()}`); return; }
@@ -2068,7 +2104,7 @@
         writeJSON('qs.signerPhones', phones);
         const byName = inputs.by.value.trim().slice(0, 80);
         writeJSON('qs.myName', byName);
-        close({ next, by: byName });
+        close({ next, by: byName, cc });
       }, 'primary big');
       const refresh = () => {
         const first = inputs.find(({ inp }) => okEmail(inp.value));
@@ -2194,12 +2230,12 @@
     }
     let j = null;
     try {
-      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua }) });
+      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}) }) });
       j = await res.json();
     } catch (e) {
       // No answer: once it went, the link is used up.
       let gone = false, known = false;
-      try { const k = await (await fetch(scriptUrl(sign.dep) + '?' + new URLSearchParams({ action: 'sget', t: sign.key }))).json(); known = true; gone = !k.ok && /used/.test(k.error || ''); }
+      try { const k = await (await fetch(scriptUrl(sign.dep) + '?' + new URLSearchParams({ action: 'sget', t: sign.key, ...(sign.code ? { code: sign.code } : {}) }))).json(); known = true; gone = !k.ok && /used/.test(k.error || ''); }
       catch (e2) { /* still unknown */ }
       if (!gone) throw Object.assign(new Error('no answer'), { unsure: !known });
       j = { ok: true };
@@ -2366,7 +2402,7 @@
     busy('Telling ' + sign.by + '…');
     try {
       const me = await clientInfo();
-      const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdecline', t: sign.key, reason: reason.trim().slice(0, 500), ip: me.ip, ua: me.ua }) })).json();
+      const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdecline', t: sign.key, reason: reason.trim().slice(0, 500), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}) }) })).json();
       if (!j.ok) throw new Error(j.error || 'it was refused');
       await saveNow({ declined: Date.now() });
       busy(''); toast(`You declined. ${sign.by} has been told.`, 7000);
@@ -2435,6 +2471,8 @@
         r.append(el('b', null, `${i + 1}. ${x.name}`), el('span', 'muted small', x.email + tx), el('span', 'small', st));
         cardEl.append(r);
       });
+      if (s.cc && s.cc.length) cardEl.append(el('p', 'muted small route-note', 'Copies to: ' + s.cc.map((c) => `${c.name} <${c.email}>`).join(', ') + (s.status === 'done' ? ' (sent)' : ' (when everyone has signed)')));
+      if (s.locked) cardEl.append(el('p', 'small route-note code-problem', 'Locked: too many wrong access codes. Remind now sends the link again and unlocks it.'));
       if (s.status === 'done') cardEl.append(el('p', 'muted small route-note', 'Everyone has signed. The finished copy and its signing record went out by email.'));
       if (s.status === 'out' && s.reminders === false) cardEl.append(el('p', 'muted small route-note', 'Automatic reminders are off: your Gmail script could not set its timer. Remind by hand below.'));
     }
@@ -2571,6 +2609,26 @@
     openSignLink(m[1], m[2]);
     return true;
   }
+  // An access code (2026-12-26): the sender gives it to the signer themselves; nothing of the
+  // document is sent until it is right. Wrong five times locks the link (the script says so).
+  function askAccessCode(by, title, problem) {
+    return new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet code-sheet');
+      const cardEl = el('div', 'sheet-card');
+      const close = (v) => { wrap.remove(); resolve(v); };
+      cardEl.append(el('p', null, 'Access code'), el('p', 'muted small route-note', `${by} asks you to sign ${title || 'a document'}. Type the access code ${by} gave you to open it.`));
+      if (problem) cardEl.append(el('p', 'small code-problem', problem));
+      const inp = el('input'); inp.id = 'accessCode'; inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.placeholder = 'Access code';
+      inp.setAttribute('aria-label', 'Access code');
+      const row = el('label', 'route-row'); row.append(inp); cardEl.append(row);
+      const col = el('div', 'col');
+      const go = btn('Open', () => { const v = inp.value.trim(); if (v) close(v); }, 'primary big');
+      inp.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+      col.append(go, btn('Cancel', () => close(null), 'ghost'));
+      cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+      setTimeout(() => inp.focus(), 50);
+    });
+  }
   async function openSignLink(dep, key) {
     try {
       const ex = (await DB.all()).find((d) => d.sign && d.sign.key === key && !d.deletedAt);
@@ -2581,15 +2639,27 @@
       }
     } catch (e) { /* open it from the link */ }
     busy('Opening the document…');
-    let j;
+    let j, code = '';
     const me = await clientInfo();
-    try { j = await (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key, ip: me.ip, ua: me.ua }))).json(); }
+    const fetchIt = async () => (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key, ip: me.ip, ua: me.ua, ...(code ? { code } : {}) }))).json();
+    try { j = await fetchIt(); }
     catch (e) { busy(''); toast('Could not open the document. Check your connection and open the link again.', 9000); return; }
     busy('');
+    let problem = '';
+    while (j && (j.needCode || (!j.ok && code && /access code/i.test(j.error || '') && !/locked/i.test(j.error || '')))) {
+      if (!j.ok) problem = j.error + '.';
+      const asked = await askAccessCode(j.by || (j.needCode ? '' : 'The sender') || 'The sender', j.title || '', problem);
+      if (!asked) { toast('Not opened. Open the link again when you have the code.', 6000); return; }
+      code = asked;
+      busy('Opening the document…');
+      try { const prev = j; j = await fetchIt(); if (!j.ok && !j.by) Object.assign(j, { by: prev.by, title: prev.title }); }
+      catch (e) { busy(''); toast('Could not open the document. Check your connection and open the link again.', 9000); return; }
+      busy('');
+    }
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
-      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true };
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
