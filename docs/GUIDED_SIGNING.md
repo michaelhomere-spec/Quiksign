@@ -6,7 +6,8 @@ and it scrolls to the next field until every field is done. Then **✓ Complete*
 (Inbox documents) or **⬇ Save PDF**.
 
 This page is for whoever *prepares* the PDFs (a person or an AI assistant):
-how to name the fields, and how to deliver a PDF to the Quick Sign Inbox.
+how to name the fields, how to deliver a PDF to the Quick Sign Inbox, and how
+to have several people sign the same PDF in turn (section 3).
 
 ## 1. Name the fields
 
@@ -29,15 +30,17 @@ Rules, all checked by Quick Sign's tests:
 - **Order is reading order**: page by page, top to bottom, left to right
   (fields within 1% of the page height of each other count as one line).
   The number in the name does not set the order.
-- **The rectangle is the spot.** A signature is scaled to fit the field's width,
-  sits on the field's bottom edge, and may stand up to 1.6 times the field's
-  height (more for very thin fields). The date is written inside the field.
+- **The rectangle is the spot.** A signature or initials fit inside the field,
+  sitting on its bottom edge, scaled down to the field's height if needed. The
+  date is written inside the field.
 - **Suggested sizes** (PDF points, 72 to the inch): signature 200 × 28,
   initials 60 × 22, date 110 × 20.
-- **Fields for someone else** (a co-signer, a witness, a notary): give them a
-  name that does **not** start with `sig_`, `init_` or `date_`, for example
-  `witness_sig_1` or `notary_date_1`. Quick Sign leaves those alone. A guided
-  field can also be skipped with **Skip**.
+- **Fields for another signer** start with that person's first name:
+  `remi_sig_1`, `remi_init_1`, `remi_date_1`. They are shown with the name and
+  never filled from the first signer's phone; section 3 sends the PDF on to
+  them. A field for someone who signs on paper or elsewhere (a notary) should
+  not use this pattern at all: `notary_line_1`. A guided field can also be
+  skipped with **Skip**.
 - **The signed copy drops the guided fields that were filled**, so an empty
   field box never prints over the signature. A field left empty, and every
   other field (for example a typed `name`), stays in the PDF.
@@ -124,3 +127,68 @@ counts it as sent rather than sending it twice.
 A PDF shared into Quick Sign from another app (Share → Quick Sign), or opened
 with **Open a PDF**, gets the same guided signing; only Inbox documents have
 **Complete**, the others end with **Save PDF**.
+
+## 3. Other signers on the same PDF
+
+Several people can sign **one** PDF, in turn, so every signature ends up in the
+same file (not separate copies). It works with the Gmail script Inbox; through
+Sign in with Google, the other signers' fields stay empty for now.
+
+**Name each person's fields with their first name** in front:
+
+| Who | Field names |
+| --- | --- |
+| The person whose Inbox it arrives in (signs first) | `sig_…`, `init_…`, `date_…` |
+| Remi | `remi_sig_1`, `remi_init_1`, `remi_date_1` |
+| Tom | `tom_sig_1`, `tom_date_1` |
+
+The prefix is one word of letters and digits (`remi`, `tom2`), then `_`, then
+`sig`, `init` or `date`. Case does not matter.
+
+**Say who signs, in order, in the email** that carries the PDF, on a line of
+its own starting with `Signers:`:
+
+```
+Subject: QuickSign: Second Amendment
+
+Please sign.
+Signers: Remi Gill <remi@example.com>, Tom Lee <tom@example.com>
+```
+
+The first word of each name matches the field prefix (`Remi Gill` → `remi_`).
+The line lists only the people **after** the first signer, in signing order.
+A name with no address, or a signer missing from the line, can be filled in
+on the phone; a blank address skips that person.
+
+What happens:
+
+1. The first signer signs their own fields as usual. The other signers'
+   fields show as grey boxes with their names.
+2. **✓ Complete** asks "Who signs next", with the names and addresses from the
+   `Signers:` line (editable) and the signer's own name as the others will see
+   it. **Send to Remi** sends the PDF on; **Send back now** sends it back
+   unfinished, as before.
+3. The Gmail script emails Remi from the first signer's Gmail: subject
+   `Please sign: Second Amendment`, a **Review and sign** link, and the PDF
+   attached to read. The link opens Quick Sign in her browser (phone or
+   computer; no app, no account), on her fields only. She draws her signature
+   once, fills each field and taps **✓ Finish**.
+4. The next signer gets their own link with the PDF as it now stands, and so
+   on.
+5. After the last signer, the finished PDF (every signature in one file, named
+   `<file>-signed.pdf`) is sent as the **reply on the original email thread**,
+   with the text "Everyone has signed. The signed copy is attached.", and each
+   signer gets a copy by email.
+
+Each link works for one person, **once**, for **30 days**. A used or expired
+link says so and opens nothing. The original email leaves the Inbox when it is
+sent on (it is labelled `QuickSign-Done`).
+
+**To file the finished copy**, look on the original thread for a reply with
+"Everyone has signed" and a PDF attached. A reply with only "Signed and
+completed in Quick Sign" means it was sent back without the other signers.
+
+The Gmail script needs the version from 2026-12-26 for this (it answers `ping`
+with `v: 3`). An older script refuses, nothing is sent, and Settings → Gmail
+Inbox shows how to update it.
+

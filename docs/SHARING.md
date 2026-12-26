@@ -74,14 +74,21 @@ the text into the assistant's instructions once. It names their own address,
 the subject word and the field names. The field rules are in
 [GUIDED_SIGNING.md](GUIDED_SIGNING.md).
 
+Having other people sign the same PDF after them (section 3 of that guide)
+needs the Gmail script for now: through Sign in with Google, the other
+signers' fields stay empty and Complete sends the PDF back as it is.
+
 ## The owner's own setup
 
 Unchanged. A phone connected through the Gmail script (Settings shows
 "Connected through your Gmail script") keeps using it. **Sign in with Google**
 is offered only on a phone that is not connected yet.
 
-The script gained a check against sending the same signed copy twice
-(2026-12-26). The app already sends once whatever script is deployed; to get
-the script's own check too, paste `apps-script/QuickSignInbox.gs` over the old
-code, save, then **Deploy → Manage deployments → the pencil (Edit) → Version:
-New version → Deploy**. The Web app URL stays the same.
+The script from 2026-12-26 adds sending a PDF on to other signers (see
+[GUIDED_SIGNING.md](GUIDED_SIGNING.md), section 3) and its own check against
+sending the same signed copy twice. To get it, paste
+`apps-script/QuickSignInbox.gs` over the old code, save, then **Deploy →
+Manage deployments → the pencil (Edit) → Version: New version → Deploy**
+(Settings → Gmail Inbox copies the script and shows these steps when it is
+needed). The Web app URL stays the same. Without it, everything else works as
+before; only sending to other signers is refused, and nothing is sent.

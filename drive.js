@@ -395,13 +395,13 @@
   }
 
   // The script in their Google account is from before Drive saving.
-  function updateSteps() {
+  function updateSteps(what = 'drive') {
     const ol = el('ol', 'set-steps');
     [
       'Tap "Copy the updated script" below.',
       'Open your Quick Sign script at script.google.com (easier on a computer). Select all of the code, paste the new script over it, and tap Save.',
       'Deploy → Manage deployments → the pencil (Edit) → Version: New version → Deploy.',
-      'Google asks to let the script use Google Drive: Allow.',
+      what === 'drive' ? 'Google asks to let the script use Google Drive: Allow.' : 'If Google asks for permissions: Allow.',
       'Come back here and tap Check again.'
     ].forEach((t) => ol.append(el('li', null, t)));
     return ol;
@@ -454,9 +454,25 @@
         }, 'ghost wide'));
     }
     if (cfg) {
-      return card('Gmail Inbox',
-        p('Connected through your Gmail script. PDFs emailed to you with "QuickSign" in the subject show in Waiting for you.'),
-        btn('Inbox connection settings', () => QS.openConnect(), 'wide'));
+      const c = card('Gmail Inbox',
+        p('Connected through your Gmail script. PDFs emailed to you with "QuickSign" in the subject show in Waiting for you.'));
+      // Sending a PDF on to other signers (2026-12-26) needs the script from that day.
+      if (QS.readJSON('qs.inboxOld')) {
+        c.append(p('One update is needed in your Gmail script to send PDFs to other signers. The Web app address stays the same, so the Inbox keeps working.', 'set-text err'),
+          updateSteps('inbox'),
+          btn('Copy the updated script', copyScript, 'primary wide'),
+          link('Open script.google.com', APPS_SCRIPT_HOME),
+          btn('Check again', async () => {
+            try {
+              const q = new URLSearchParams({ action: 'ping', token: cfg.token });
+              const j = await (await fetch(cfg.url + '?' + q.toString())).json();
+              if (j.ok && j.v >= 3) { forget('qs.inboxOld'); render(); toast('Updated. Sending to other signers works now.'); }
+              else toast(j.ok ? 'Still the old script. Make sure you deployed a New version.' : 'Could not reach the script: ' + (j.error || 'error'), 6000);
+            } catch (e) { toast('Could not reach the script: ' + e.message, 6000); }
+          }, 'wide'));
+      }
+      c.append(btn('Inbox connection settings', () => QS.openConnect(), 'wide'));
+      return c;
     }
     const c = card('Gmail Inbox',
       p('Sign PDFs that are emailed to you and send them back signed, from your own Gmail.'));
@@ -474,18 +490,19 @@
   // the subject and reads the signed reply on the same thread. This card gives the words to
   // paste into it, with their own address.
   const GUIDE_URL = 'https://github.com/michaelhomere-spec/Quiksign/blob/main/docs/GUIDED_SIGNING.md';
-  function assistantText(email) {
+  function assistantText(email, multi) {
     return 'When you need me to sign a PDF, send it to my Quick Sign inbox:\n' +
       `- Email it to ${email || 'my Gmail address'} with "QuickSign" in the subject, for example "QuickSign: Lease for 12 Main St". Attach the PDF.\n` +
       '- Mark where I sign with PDF form fields whose names start with sig_ (my signature), init_ (my initials) or date_ (today\'s date), e.g. sig_tenant_1. Quick Sign takes me to each one in order.\n' +
-      '- Fields for anyone else must not start with sig_, init_ or date_ (e.g. witness_sig_1).\n' +
+      (multi ? '- If other people sign after me, start their fields with their first name (remi_sig_1, remi_date_1) and add a line "Signers: Remi Gill <remi@example.com>" to the email, in signing order. Quick Sign sends the same PDF to each of them in turn, and the finished copy comes back on the same thread.\n'
+        : '- Fields for anyone else must not start with sig_, init_ or date_ (e.g. witness_line_1).\n') +
       '- When I finish, the signed PDF comes back as a reply on the same email thread.\n' +
       `Full details: ${GUIDE_URL}`;
   }
   function assistantCard() {
     const cfg = QS.getInbox();
     if (!cfg) return null;
-    const text = assistantText(cfg.email || '');
+    const text = assistantText(cfg.email || '', cfg.method !== 'google');
     const pre = el('pre', 'assist-text', text);
     const row = el('div', 'assist-acts');
     row.append(btn('Copy', () => copy(text, 'Copied. Paste it into your AI assistant'), 'primary'));
