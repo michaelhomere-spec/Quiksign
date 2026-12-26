@@ -168,7 +168,7 @@
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir });
+  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir, field: it.field });
   let saveTimer = null;
   const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
   async function saveNow(extra) {
@@ -496,11 +496,14 @@
   const endDraw = () => { drawing = false; };
   pad.addEventListener('pointerup', endDraw); pad.addEventListener('pointercancel', endDraw);
 
-  function openPad(editId, returnTo, replaceItem = null) {
-    padEditId = editId; padReturn = returnTo; padReplace = replaceItem;
+  // kind 'initials': the pad draws initials for a guided init_ field (saved with kind).
+  let padKind = null;
+  function openPad(editId, returnTo, replaceItem = null, kind = null) {
+    padEditId = editId; padReturn = returnTo; padReplace = replaceItem; padKind = kind;
+    if (!kind) guideWaiting = null;
     const s = editId ? getSigs().find((x) => x.id === editId) : null;
-    $('padTitle').textContent = s ? 'Redraw signature' : 'New signature';
-    $('sigName').value = s ? s.name : '';
+    $('padTitle').textContent = s ? 'Redraw signature' : kind === 'initials' ? 'Draw your initials' : 'New signature';
+    $('sigName').value = s ? s.name : kind === 'initials' ? 'Initials' : '';
     if (returnTo === 'editor') editorScroll = window.scrollY;
     show('sigScreen'); setupPad();
   }
@@ -539,10 +542,20 @@
     let saved = padEditId ? list.find((x) => x.id === padEditId) : null;
     const oldSrc = saved ? saved.src : null;
     if (saved) { saved.src = url; if (name) saved.name = name; }
-    else { saved = { id: 's' + Date.now(), name: name || `Signature ${list.length + 1}`, src: url }; list.push(saved); }
+    else {
+      saved = { id: 's' + Date.now(), name: name || (padKind === 'initials' ? 'Initials' : `Signature ${list.length + 1}`), src: url };
+      if (padKind === 'initials') saved.kind = 'initials';
+      list.push(saved);
+    }
     if (!saveSigs(list)) { toast('Could not save on this device'); return; }
-    toast('Signature saved');
+    toast(padKind === 'initials' ? 'Initials saved' : 'Signature saved');
     leavePad();
+    // A guided field was waiting for this signature or these initials: fill it.
+    if (padReturn === 'editor' && guideWaiting && !oldSrc) {
+      const f = guideWaiting; guideWaiting = null;
+      fillField(f, saved);
+      return;
+    }
     if (padReturn === 'editor') {
       if (oldSrc) { // redrew a saved signature: update it everywhere in this document
         items.filter((it) => it.type === 'sig' && (it.sigId === saved.id || it.src === oldSrc)).forEach((it) => replaceSig(it, saved));
@@ -634,6 +647,7 @@
           docId = id;
         } catch (e) { console.error(e); toast('Auto-save unavailable on this device'); }
       }
+      await setupGuide();
     } catch (err) {
       console.error(err);
       toast('Could not open this PDF'); show('home');
@@ -757,6 +771,234 @@
   }
   $('addText').onclick = () => { const t = prompt('Text to add:'); if (t && t.trim()) addTextItem(t); };
   $('addDate').onclick = () => addTextItem(today());
+
+  // ---------- guided signing (2026-12-26) ----------
+  // DocuSign-style: a PDF with fields marked for a signature, initials or a date opens on the
+  // first one, and each one filled scrolls to the next until all are done. The fields are
+  // AcroForm fields named by kind (the last part of the name, case ignored):
+  //   sig_*  (or signature_*)   your signature
+  //   init_* (or initial_*, initials_*)   your initials
+  //   date_*   today's date
+  // Found with pdf.js, in the page as shown (rotation and crop included), and taken in reading
+  // order: page by page, top to bottom, left to right. What fills a field is an ordinary item
+  // (moved, resized or deleted like any other) that remembers its field; deleting it opens the
+  // field again. The signed copy drops the fields that were filled, so an empty field box never
+  // prints over the signature; a field left empty (someone else's) stays in the PDF.
+  const guideKind = (name) => {
+    const n = String(name || '').split('.').pop().trim().toLowerCase();
+    if (/^(sig|signature)(?:[_\-\s.]|\d|$)/.test(n)) return 'sig';
+    if (/^(init|initial|initials)(?:[_\-\s.]|\d|$)/.test(n)) return 'init';
+    if (/^date(?:[_\-\s.]|\d|$)/.test(n)) return 'date';
+    return null;
+  };
+  const GUIDE_WORDS = { sig: ['Signature', 'Sign'], init: ['Initials', 'Initial'], date: ['Date', 'Date'] };
+  let guide = null;        // { fields: [{ key, name, kind, page, x, y, w, h, skipped, el }], cur, active }
+  let guideWaiting = null; // a field waiting for a signature or initials to be drawn
+  const isInitials = (s) => s.kind === 'initials' || /^init/i.test(s.name || '') || /initials/i.test(s.name || '');
+
+  async function findGuideFields() {
+    const out = [];
+    for (let pi = 0; pi < pages.length; pi++) {
+      let anns = [];
+      try { anns = await pages[pi].pdfPage.getAnnotations(); } catch (e) { continue; }
+      const vp = pages[pi].pdfPage.getViewport({ scale: 1 });
+      anns.forEach((a, n) => {
+        if (a.subtype !== 'Widget' || !a.rect) return;
+        const kind = guideKind(a.fieldName);
+        if (!kind) return;
+        const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
+        const L = Math.min(x1, x2), T = Math.min(y1, y2), W = Math.abs(x2 - x1), H = Math.abs(y2 - y1);
+        if (W < 2 || H < 2) return;
+        out.push({ key: `${a.fieldName}@${pi}:${n}`, name: a.fieldName, kind, page: pi,
+          x: L / vp.width, y: T / vp.height, w: W / vp.width, h: H / vp.height });
+      });
+    }
+    // Reading order. Fields on one line (tops within 1% of the page) go left to right.
+    out.sort((a, b) => a.page - b.page || (Math.abs(a.y - b.y) > 0.01 ? a.y - b.y : a.x - b.x));
+    return out;
+  }
+
+  // A field is done when an item placed for it is still there, or anything was put inside it.
+  function fieldDone(f) {
+    return items.some((it) => {
+      if (it.field) return it.field === f.key;
+      if (it.page !== f.page || (it.type !== 'sig' && it.type !== 'text')) return false;
+      const cx = it.x + (it.type === 'sig' ? it.w / 2 : 0.01), cy = it.y + (it.type === 'sig' ? it.h / 2 : 0.01);
+      return cx >= f.x - 0.01 && cx <= f.x + f.w + 0.01 && cy >= f.y - 0.01 && cy <= f.y + f.h + 0.01;
+    });
+  }
+
+  async function setupGuide() {
+    endGuide(true);
+    const fields = await findGuideFields();
+    if (!fields.length) return;
+    guide = { fields, cur: -1, active: false };
+    fields.forEach((f) => {
+      const pg = pages[f.page];
+      if (!pg.guides) { pg.guides = el('div', 'guides'); pg.el.append(pg.guides); }
+      // A div acting as a button: its tag sits above it, wider than a small initials box.
+      const node = el('div', 'gfield ' + f.kind);
+      node.setAttribute('role', 'button'); node.tabIndex = 0;
+      node.setAttribute('aria-label', GUIDE_WORDS[f.kind][0] + ' here');
+      node.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); node.onclick(e); } };
+      node.append(el('span', 'gtag', GUIDE_WORDS[f.kind][1]));
+      node.style.left = f.x * 100 + '%'; node.style.top = f.y * 100 + '%';
+      node.style.width = f.w * 100 + '%'; node.style.height = f.h * 100 + '%';
+      node.onclick = (e) => { e.stopPropagation(); guide.active = true; guide.cur = guide.fields.indexOf(f); fillCurrent(); };
+      f.el = node; pg.guides.append(node);
+    });
+    const left = fields.filter((f) => !fieldDone(f)).length;
+    refreshGuide();
+    if (left) { guide.active = true; goField(nextOpen(-1), false); }
+  }
+
+  function endGuide(clear) {
+    if (guide && clear) pages.forEach((pg) => { if (pg.guides) { pg.guides.remove(); pg.guides = null; } });
+    if (clear) { guide = null; guideWaiting = null; }
+    else if (guide) guide.active = false;
+    $('guideBar').hidden = true; $('tools').hidden = false;
+    document.body.classList.remove('guiding');
+    refreshGuidePill();
+  }
+
+  function nextOpen(from) {
+    if (!guide) return -1;
+    const n = guide.fields.length;
+    for (let k = 1; k <= n; k++) {
+      const i = (from + k + n) % n;
+      const f = guide.fields[i];
+      if (!fieldDone(f) && !f.skipped) return i;
+    }
+    return -1;
+  }
+
+  function goField(i, smooth = true) {
+    if (!guide) return;
+    exitDraw();
+    guide.cur = i;
+    refreshGuide();
+    if (i < 0) return;
+    const f = guide.fields[i], pg = pages[f.page];
+    const r = pg.el.getBoundingClientRect();
+    const top = window.scrollY + r.top + (f.y + f.h / 2) * r.height - window.innerHeight * 0.4;
+    window.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  function refreshGuide() {
+    if (!guide) { refreshGuidePill(); return; }
+    const total = guide.fields.length;
+    const done = guide.fields.filter(fieldDone).length;
+    guide.fields.forEach((f, i) => {
+      if (!f.el) return;
+      f.el.classList.toggle('done', fieldDone(f));
+      f.el.classList.toggle('current', guide.active && i === guide.cur);
+      f.el.classList.toggle('skipped', !!f.skipped && !fieldDone(f));
+    });
+    const bar = $('guideBar');
+    if (!guide.active) { bar.hidden = true; $('tools').hidden = false; document.body.classList.remove('guiding'); refreshGuidePill(); return; }
+    bar.hidden = false; $('tools').hidden = true; document.body.classList.add('guiding');
+    $('guidePill').hidden = true;
+    const f = guide.fields[guide.cur];
+    const allDone = done === total;
+    $('guideProgress').style.width = (total ? done / total * 100 : 0) + '%';
+    $('guideFill').hidden = !f || fieldDone(f);
+    $('guideSkip').hidden = !f || fieldDone(f);
+    $('guideFinish').hidden = !(allDone || guide.cur < 0);
+    if (allDone) {
+      $('guideStep').textContent = `All ${total} field${total === 1 ? '' : 's'} done`;
+      $('guideHint').textContent = docInbox ? 'Tap Complete to send the signed copy back.' : 'Tap Save to make the signed PDF.';
+    } else if (guide.cur < 0) {
+      const skipped = guide.fields.filter((x) => x.skipped && !fieldDone(x)).length;
+      $('guideStep').textContent = `${done} of ${total} done`;
+      $('guideHint').textContent = skipped ? `${skipped} skipped. Tap a yellow box to fill it.` : '';
+    } else {
+      const words = GUIDE_WORDS[f.kind][0];
+      $('guideStep').textContent = `${words} · ${guide.cur + 1} of ${total}`;
+      $('guideHint').textContent = f.kind === 'date' ? `Fills today's date (${today()}).` : 'Tap the yellow box or the button.';
+      $('guideFill').textContent = f.kind === 'sig' ? '✍️ Sign here' : f.kind === 'init' ? '✍️ Initial here' : '📅 Add date';
+    }
+    $('guideFinish').textContent = docInbox ? '✓ Complete' : '⬇ Save PDF';
+  }
+
+  // Shown while not guiding and fields are left: one tap goes back to the next one.
+  function refreshGuidePill() {
+    const pill = $('guidePill');
+    if (!guide || guide.active) { pill.hidden = true; return; }
+    const left = guide.fields.filter((f) => !fieldDone(f)).length;
+    pill.hidden = !left;
+    pill.textContent = `${left} field${left === 1 ? '' : 's'} left · Continue ›`;
+  }
+
+  async function fillCurrent() {
+    if (!guide || guide.cur < 0) return;
+    const f = guide.fields[guide.cur];
+    if (fieldDone(f)) { goField(nextOpen(guide.cur)); return; }
+    if (f.kind === 'date') { fillField(f, null); return; }
+    const sigs = getSigs();
+    let s = null;
+    if (f.kind === 'init') s = sigs.find(isInitials) || null;
+    else {
+      const own = sigs.filter((x) => !isInitials(x));
+      const pref = readJSON('qs.guideSig', null);
+      s = own.find((x) => x.id === pref) || own[0] || null;
+    }
+    if (!s) {
+      guideWaiting = f;
+      toast(f.kind === 'init' ? 'Draw your initials once. Quick Sign keeps them for next time.' : 'Draw your signature once. Quick Sign keeps it for next time.', 4000);
+      openPad(null, 'editor', null, f.kind === 'init' ? 'initials' : 'signature');
+      return;
+    }
+    fillField(f, s);
+  }
+
+  async function fillField(f, s) {
+    if (!guide || !pages[f.page]) return;
+    const pg = pages[f.page];
+    const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
+    if (f.kind === 'date') {
+      const size = clamp(H * 0.7, 7, 14);
+      const T = f.y * pg.h + Math.max(0, (H - size * 1.2) / 2);
+      addItem({ page: f.page, type: 'text', text: today(), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
+    } else {
+      const img = await loadImg(s.src);
+      const ratio = img.height / img.width;
+      // A signature may stand a little taller than a thin field, sitting on its bottom line.
+      const maxH = Math.max(H * 1.6, Math.min(28, H * 3));
+      let iw = W, ih = iw * ratio;
+      if (ih > maxH) { ih = maxH; iw = ih / ratio; }
+      const B = (f.y + f.h) * pg.h;
+      addItem({ page: f.page, type: 'sig', sigId: s.id, src: s.src, ratio, w: iw / pg.w, h: ih / pg.h,
+        x: clamp(f.x, 0, 1 - iw / pg.w), y: clamp((B - ih) / pg.h, 0, 1 - ih / pg.h), field: f.key });
+      if (f.kind === 'sig') writeJSON('qs.guideSig', s.id);
+    }
+    select(null);
+    guide.active = true;
+    const next = nextOpen(guide.fields.indexOf(f));
+    refreshGuide();
+    setTimeout(() => goField(next), 350);
+  }
+
+  $('guideFill').onclick = () => fillCurrent();
+  $('guideSkip').onclick = () => {
+    if (!guide || guide.cur < 0) return;
+    guide.fields[guide.cur].skipped = true;
+    goField(nextOpen(guide.cur));
+  };
+  $('guideClose').onclick = () => { endGuide(false); select(null); };
+  $('guidePill').onclick = () => {
+    if (!guide) return;
+    guide.fields.forEach((f) => { f.skipped = false; });
+    guide.active = true;
+    goField(nextOpen(guide.cur < 0 ? -1 : guide.cur - 1));
+  };
+  $('guideFinish').onclick = () => { endGuide(false); (docInbox ? $('edComplete') : $('expPdf')).click(); };
+  // The fields the signed copy can drop: every widget of that field name is filled.
+  function filledFieldNames() {
+    if (!guide) return new Set();
+    const by = new Map();
+    guide.fields.forEach((f) => { const v = by.get(f.name); by.set(f.name, (v === undefined ? true : v) && fieldDone(f)); });
+    return new Set([...by].filter(([, ok]) => ok).map(([n]) => n));
+  }
 
   // ---------- mark-up: highlight, box, circle, arrow, redact, blur, stamp ----------
   // A 'box' item is a free-size rectangle on the page; its kind says how it is drawn.
@@ -914,6 +1156,7 @@
     it.el.remove(); items = items.filter((x) => x !== it);
     if (selected === it) selected = null;
     scheduleSave();
+    refreshGuide();
   }
 
   function select(it) {
@@ -1057,6 +1300,7 @@
   async function closeEditor() {
     await saveNow();
     exitDraw();
+    endGuide(true);
     pdfBytes = null; pages = []; items = []; inks = []; docId = null; selected = null; docInbox = null;
     settings = { wm: null, pn: null };
     $('pages').innerHTML = '';
@@ -1127,6 +1371,17 @@
       const np = doc.insertPage(pi, [pg.w, pg.h]);
       np.drawImage(img, { x: 0, y: 0, width: pg.w, height: pg.h });
       doc.removePage(pi + 1);
+    }
+    // Guided fields that were filled leave the signed copy, so their empty boxes never print
+    // over what fills them (pdf-lib removes each field and its widgets from the pages).
+    if (extras && guide) {
+      const done = filledFieldNames();
+      if (done.size && doc.catalog.lookup(PDFLib.PDFName.of('AcroForm'))) {
+        try {
+          const form = doc.getForm();
+          for (const fld of form.getFields()) if (done.has(fld.getName())) form.removeField(fld);
+        } catch (e) { console.warn('Quick Sign: could not remove filled fields', e); }
+      }
     }
     const imgCache = new Map();
     const docPages = doc.getPages();

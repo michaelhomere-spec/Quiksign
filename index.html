@@ -186,6 +186,23 @@
       </div>
       <p class="muted small center">Draw with your finger. Tap Done to scroll.</p>
     </div>
+    <!-- Guided signing (2026-12-26): one field at a time, like DocuSign -->
+    <button id="guidePill" class="guide-pill" hidden></button>
+    <div id="guideBar" class="guidebar" hidden>
+      <div class="guide-track"><i id="guideProgress"></i></div>
+      <div class="guide-row">
+        <div class="guide-text">
+          <p id="guideStep" class="guide-step"></p>
+          <p id="guideHint" class="muted small"></p>
+        </div>
+        <button id="guideClose" class="ghost guide-x" aria-label="Stop guided signing">✕</button>
+      </div>
+      <div class="guide-acts">
+        <button id="guideSkip">Skip</button>
+        <button id="guideFill" class="primary">✍️ Sign here</button>
+        <button id="guideFinish" class="primary" hidden>⬇ Save PDF</button>
+      </div>
+    </div>
     <nav id="tools" class="tools">
       <button id="addSig">✍️<span>Sign</span></button>
       <button id="addText">T<span>Text</span></button>
