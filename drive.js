@@ -623,7 +623,7 @@
   // shows once (Settings → Notifications → "Quick Sign: text the signing link") is pasted
   // here and kept by his Gmail script, never on this phone. Then a signer given a mobile
   // number is also texted their link from his BlueKeys number. Script Inbox only.
-  let textChecked = false, textOld = false, sealOld = false, authNeed = null;
+  let textChecked = false, textOld = false, sealOld = false, authNeed = null, scriptV = 0, updInfo = null;
   function textCard() {
     const cfg = QS.getInbox();
     if (!cfg || cfg.method === 'google') return null;
@@ -634,7 +634,8 @@
         textOld = !(j.v >= 6);
         sealOld = !(j.v >= 7);
         authNeed = j.auth && j.auth.need ? { url: String(j.auth.url || '') } : null;
-        if (on !== !!QS.readJSON('qs.textOn') || textOld || sealOld || authNeed) { QS.writeJSON('qs.textOn', on); render(); }
+        scriptV = Number(j.v) || 0; updInfo = j.upd || null;
+        QS.writeJSON('qs.textOn', on); render();
       }).catch(() => {});
     }
     const on = !!QS.readJSON('qs.textOn');
@@ -697,6 +698,144 @@
     return c;
   }
 
+  // Automatic updates (2026-12-28, his words: "why do I have to keep on posting a new script in
+  // Google?"). From script v12 on, his script updates itself from Quick Sign's GitHub. Getting
+  // there takes one last paste (with the manifest that carries the update permissions) and the
+  // Apps Script API switched on. After that this card only says how it stands.
+  const MANIFEST_URL = new URL('apps-script/appsscript.json', location.href).href;
+  const API_SETTINGS = 'https://script.google.com/home/usersettings';
+  async function copyText(url, what) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      await navigator.clipboard.writeText(await res.text());
+      toast(`Copied the ${what}. Paste it over the old one in your script`, 4500);
+    } catch (e) {
+      window.open(url, '_blank', 'noopener');
+      toast(`Could not copy here: the ${what} opened in a new tab to copy from`, 5000);
+    }
+  }
+  const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 2 ? 'just now' : m < 90 ? `${m} minutes ago` : m < 2880 ? `${Math.round(m / 60)} hours ago` : `${Math.round(m / 1440)} days ago`; };
+  let updBusy = false;
+  function updatesCard() {
+    const cfg = QS.getInbox();
+    if (!cfg || cfg.method === 'google' || !scriptV) return null;
+    if (scriptV < 12 || !updInfo) {
+      const c = card('Automatic updates',
+        p('Your Gmail script can update itself, so you never paste it again. Getting there takes this one last paste (about 5 minutes, easiest on a computer).'));
+      c.dataset.updCard = 'setup';
+      const ol = el('ol', 'set-steps');
+      [
+        ['Turn on the Apps Script API: open the page below and switch "Google Apps Script API" on.', link('Open script.google.com/home/usersettings', API_SETTINGS)],
+        ['Open your Quick Sign script → ⚙ Project Settings (left side) → tick "Show appsscript.json manifest file in editor".', link('Open script.google.com', APPS_SCRIPT_HOME)],
+        ['Back in the editor (<> on the left), open appsscript.json, select all and paste the manifest. Save.', btn('Copy the manifest', () => copyText(MANIFEST_URL, 'manifest'), 'wide')],
+        ['Open Code.gs, select all and paste the script. Save.', btn('Copy the script', () => copyText(SCRIPT_URL, 'script'), 'wide')],
+        ['Tap Run at the top (authorizeQuickSign is already picked) → Review permissions → your account → Advanced → Go to Quick Sign (unsafe) → Allow. The log at the bottom says "Automatic updates are ready".', null],
+        ['Deploy → Manage deployments → the pencil (Edit) → Version: New version → Deploy.', null],
+        ['Come back here and tap Check again.', null]
+      ].forEach(([t, extra]) => { const li = el('li', null, t); if (extra) li.append(el('br'), extra); ol.append(li); });
+      c.append(ol, p('After this, updates go in by themselves within a few hours of being published (or when you open Settings). The only thing Quick Sign can never do for you is Google\'s own permission screen, when an update needs something new: then you get an email with an Allow button.', 'set-text muted'),
+        btn('Check again', () => { textChecked = false; render(); }, 'wide'));
+      return c;
+    }
+    const last = updInfo.last || {};
+    const c = card('Automatic updates');
+    c.dataset.updCard = updInfo.on ? 'on' : 'off';
+    let state = updInfo.on ? `On. Your script is on version ${scriptV}.` : `Off. Your script stays on version ${scriptV} until you update it.`;
+    if (last.at) state += last.updated ? ` Updated itself to version ${last.latest} ${ago(last.at)}.` : last.upToDate ? ` Up to date, checked ${ago(last.at)}.` : last.waiting ? '' : ` Last check ${ago(last.at)}.`;
+    c.append(p(state));
+    if (updInfo.pending || last.waiting) c.append(p(`Version ${(updInfo.pending || last).v || last.latest} is ready but needs Google's permission for something new. Use Allow above (or the email it sent you). Until then everything works as before.`, 'set-text err'));
+    if (last.at && last.ok === false) {
+      c.append(p('The last update did not go in: ' + (last.words || 'unknown problem'), 'set-text err'));
+      if (last.need === 'api') c.append(link('Open script.google.com/home/usersettings', API_SETTINGS));
+      if (last.need === 'enable' && last.url) c.append(link('Open the page to press Enable', last.url));
+      if (last.need === 'manifest') c.append(btn('Copy the manifest', () => copyText(MANIFEST_URL, 'manifest'), 'wide'));
+    }
+    c.append(btn(updBusy ? 'Checking…' : 'Check for updates now', async () => {
+      if (updBusy) return;
+      updBusy = true; render();
+      try {
+        const j = await QS.apiPost({ action: 'update', url: cfg.url, force: true });
+        updInfo = j.upd || updInfo;
+        const l = (updInfo && updInfo.last) || {};
+        toast(l.updated ? `Updated to version ${l.latest}.` : l.upToDate ? 'Already up to date.' : l.waiting ? 'An update needs your OK in Google first.' : 'Could not update: ' + (l.words || 'see Settings'), 6000);
+        if (l.updated) textChecked = false;
+      } catch (e) { toast('Could not reach your Gmail script: ' + e.message, 6000); }
+      updBusy = false; render();
+    }, 'wide'));
+    c.append(btn(updInfo.on ? 'Turn off automatic updates' : 'Turn on automatic updates', async () => {
+      try { const j = await QS.apiPost({ action: 'autoupdate', off: updInfo.on }); updInfo = j.upd || updInfo; render(); }
+      catch (e) { toast('Could not change it: ' + e.message, 6000); }
+    }, 'ghost wide'));
+    c.append(p('Updates come only from Quick Sign\'s own code on GitHub, and Google keeps every earlier version (Deploy → Manage deployments can switch back).', 'set-text muted'));
+    return c;
+  }
+
+  // A test document from his own Gmail (2026-12-28, his words: "can you send me another
+  // test"): the app makes a small test PDF and the script emails it to him, with a button,
+  // set up so he signs first and then gets it as the other signer, by email and (with a
+  // number) by text: everything a signer sees, with nobody else involved.
+  async function testPdfBytes() {
+    const { PDFDocument, StandardFonts, rgb } = PDFLib;
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const ink = rgb(0.06, 0.09, 0.16), grey = rgb(0.39, 0.45, 0.55);
+    page.drawRectangle({ x: 0, y: 704, width: 612, height: 88, color: rgb(0.114, 0.306, 0.847) });
+    page.drawText('Quick Sign test document', { x: 54, y: 740, size: 24, font: bold, color: rgb(1, 1, 1) });
+    page.drawText('Nothing here is real. Sign it to see exactly what a signer sees.', { x: 54, y: 660, size: 12, font, color: ink });
+    page.drawText(`Made ${new Date().toLocaleString()}`, { x: 54, y: 642, size: 10, font, color: grey });
+    const form = doc.getForm();
+    const field = (name, x, y, w, h) => { const f = form.createTextField(name); f.addToPage(page, { x, y, width: w, height: h, borderWidth: 0.6, borderColor: rgb(0.7, 0.75, 0.82) }); };
+    page.drawText('You', { x: 54, y: 590, size: 13, font: bold, color: ink });
+    page.drawText('Signature', { x: 54, y: 566, size: 9, font, color: grey }); field('sig_1', 54, 520, 240, 40);
+    page.drawText('Date', { x: 320, y: 566, size: 9, font, color: grey }); field('date_1', 320, 528, 150, 28);
+    page.drawText('Test Signer (also you, from the link in your email)', { x: 54, y: 470, size: 13, font: bold, color: ink });
+    page.drawText('Signature', { x: 54, y: 446, size: 9, font, color: grey }); field('test_sig_1', 54, 400, 240, 40);
+    page.drawText('Date', { x: 320, y: 446, size: 9, font, color: grey }); field('test_date_1', 320, 408, 150, 28);
+    return doc.save();
+  }
+  let testBusy = false;
+  function testCard() {
+    const cfg = QS.getInbox();
+    if (!cfg || cfg.method === 'google' || !scriptV) return null;
+    const c = card('Send yourself a test',
+      p('Emails you a test document from your own Gmail, with a button. Sign your part, tap Complete, and it comes back to you as the other signer: by email, and by text if you add your mobile number. Nobody else gets anything.'));
+    c.dataset.testCard = scriptV >= 12 ? 'on' : 'old';
+    if (scriptV < 12) { c.append(p('This needs the newest Gmail script: see Automatic updates above.', 'set-text muted')); return c; }
+    const tel = el('input'); tel.type = 'tel'; tel.id = 'testPhone'; tel.placeholder = 'Your mobile, to test the text too (optional)'; tel.autocomplete = 'tel';
+    const fld = el('label', 'fld'); fld.append(document.createTextNode('Mobile number (optional)'), tel);
+    c.append(fld, btn(testBusy ? 'Sending…' : 'Email me a test document', async () => {
+      if (testBusy) return;
+      let digits = tel.value.replace(/\D/g, '');
+      if (digits.length === 11 && digits[0] === '1') digits = digits.slice(1);
+      if (tel.value.trim() && !/^[2-9]\d{2}[2-9]\d{6}$/.test(digits)) { toast('That is not a US mobile number', 5000); return; }
+      testBusy = true; render();
+      try {
+        const bytes = await testPdfBytes();
+        let bin = ''; const u = new Uint8Array(bytes); for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+        const name = `Quick Sign test ${new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.')}.pdf`;
+        const j = await QS.apiPost({ action: 'selftest', pdf: btoa(bin), name, phone: digits, signer: 'Test Signer' });
+        toast(`Sent to ${j.to}. Open it from Waiting for you, or tap the button in the email.`, 8000);
+      } catch (e) { toast('Could not send the test: ' + e.message, 7000); }
+      testBusy = false; render();
+    }, 'primary wide'));
+    return c;
+  }
+
+  // Quietly, when the app opens (at most every 6 hours): asks his script to update itself.
+  // This is also how the script learns the web app address it must point at.
+  setTimeout(async () => {
+    try {
+      const cfg = QS.getInbox();
+      if (!cfg || cfg.method === 'google' || !cfg.url) return;
+      if (Date.now() - Number(QS.readJSON('qs.updCheck') || 0) < 6 * 3600e3) return;
+      QS.writeJSON('qs.updCheck', Date.now());
+      const j = await QS.api('ping');
+      if (Number(j.v) >= 12 && j.upd && j.upd.on) await QS.apiPost({ action: 'update', url: cfg.url });
+    } catch (e) { /* the next opening tries again */ }
+  }, 8000);
+
   // The tamper seal (2026-12-26, his pick: option A, free). His Gmail script makes its own key
   // and certificate the first time this card asks (or the first time a document is finished),
   // and seals each finished PDF with it. Adobe flags any change after sealing; it shows the
@@ -743,7 +882,7 @@
     if (!body) return;
     body.innerHTML = '';
     const text = textCard(); // asks the script once, which also says whether Google's OK is missing
-    body.append(...[permCard(), driveCard(), inboxCard(), text, sealCard(), assistantCard(), shareCard()].filter(Boolean));
+    body.append(...[permCard(), updatesCard(), driveCard(), inboxCard(), text, sealCard(), testCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;
