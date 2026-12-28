@@ -46,13 +46,37 @@
  *     2 days (at most 3); for that, the script sets itself a 12-hourly timer the first time
  *     you send a PDF on, and Google asks you to allow it when you deploy. (Added 2026-12-26.)
  *
+ *   - The finished copy carries a certificate of completion (an HTML email, with a plain-text
+ *     copy): the document, who signed and when, from which IP and device, and the
+ *     fingerprints. (Added 2026-12-27.)
+ *
  * Updating an existing script (keeps the same Web app URL, so the app stays connected):
- *   paste this file over the old code and Save, then Deploy -> Manage deployments ->
- *   the pencil (Edit) -> Version: New version -> Deploy, and allow the Drive permission.
+ *   1. Paste this file over the old code and Save.
+ *   2. Press Run (authorizeQuickSign, the first function, is selected) and allow everything
+ *      Google asks. Deploying a new version does NOT ask for a permission the old code did
+ *      not use (2026-12-27: texts and Drive failed for exactly that reason); running a
+ *      function here does.
+ *   3. Deploy -> Manage deployments -> the pencil (Edit) -> Version: New version -> Deploy.
  *
  * Deploy as a Web app:  Execute as: Me   |   Who has access: Anyone
  * The private key (TOKEN) keeps everyone else out.
  */
+
+/**
+ * Run this once after pasting a new copy: press Run at the top of the editor (this is the
+ * first function, so it is the one selected). Google then asks for every permission Quick
+ * Sign uses, in one go: Gmail (the Inbox, sending), Google Drive (saving signed copies),
+ * outside requests (texting signing links through BlueKeys, telling BlueKeys a lease is
+ * signed), and timers (reminders). It changes nothing.
+ */
+function authorizeQuickSign() {
+  GmailApp.getAliases();
+  DriveApp.getRootFolder().getName();
+  UrlFetchApp.fetch('https://www.google.com/generate_204', { muteHttpExceptions: true });
+  ScriptApp.getProjectTriggers();
+  Logger.log('Quick Sign has every permission it needs. You can close this and deploy a New version.');
+  return 'ok';
+}
 
 const APP_URL = 'https://michaelhomere-spec.github.io/Quiksign/';
 const SUBJECT_WORD = 'QuickSign';
@@ -62,7 +86,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 10;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26)
+const VERSION = 11;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -125,7 +149,7 @@ function doGet(e) {
   }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
-    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF') });
+    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'), auth: authState_() });
     if (p.action === 'sealcert') return json_(Object.assign({ ok: true }, sealInfo_()));
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
@@ -677,20 +701,175 @@ function signerGet_(key, p) {
     seal: d.i + 1 >= d.s.length && !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'),
     ask: d.s[d.i].ask || '',
     up: true,                       // this script takes files with the signed copy (v10)
+    tz: (function () { try { return Session.getScriptTimeZone() || 'UTC'; } catch (e) { return 'UTC'; } })(), // the certificate page uses the email's time zone (v11)
     log: publicLog_(d),
     data: Utilities.base64Encode(currentPdf_(d))
   };
 }
 
-function recordText_(d, finalHash) {
-  const t = function (ms) { return Utilities.formatDate(new Date(ms), 'UTC', 'yyyy-MM-dd HH:mm:ss') + ' UTC'; };
-  const lines = publicLog_(d).map(function (x) {
-    const what = { started: 'sent it for signing', sent: 'was sent it', opened: 'opened it', signed: 'signed', declined: 'declined', reminded: 'was reminded', completed: 'everyone has signed', void: 'cancelled', expired: 'the link expired', filed: 'saved to Google Drive', notfiled: 'not saved to Google Drive', texted: 'was texted the link', nottexted: 'was not texted the link', sealed: 'the finished file was sealed (a digital signature over the whole file: any change after this shows)', notsealed: 'the finished file was not sealed', copied: 'was sent a copy (not a signer)', uploaded: 'attached files', inperson: 'signed in person, on the sender\'s phone', notcopied: 'could not be sent a copy', locked: 'locked out after five wrong access codes' }[x.e] || x.e;
-    return '- ' + t(x.at) + ': ' + (/^(completed|filed|notfiled|sealed|notsealed)$/.test(x.e) ? what : x.name + (x.email ? ' <' + x.email + '>' : '') + ' ' + what) +
-      (x.ip ? ', IP ' + x.ip : '') + (x.reason ? ': "' + x.reason + '"' : '') + (x.h && x.e !== 'sent' ? ', document SHA-256 ' + x.h : '');
+/* ----- the certificate of completion (2026-12-27, his words: "make this look like a real
+   certificate, not a bunch of code text") ----- */
+// The signing record laid out as a certificate: an HTML email (and a plain-text copy for
+// mail apps that show only text). Times in this script's time zone; each device named
+// ("Chrome 131 on Android 14"), never the raw browser string; a permission Google has not
+// given yet is said in words, with where to fix it.
+
+function deviceOf_(ua) {
+  const u = String(ua || '');
+  let m;
+  const br = (m = u.match(/Edg\/(\d+)/)) ? 'Edge ' + m[1] : (m = u.match(/Chrome\/(\d+)/)) ? 'Chrome ' + m[1] : (m = u.match(/Firefox\/(\d+)/)) ? 'Firefox ' + m[1] : (m = u.match(/Version\/(\d+)[^ ]* .*Safari/)) ? 'Safari ' + m[1] : '';
+  const os = (m = u.match(/Android ([\d.]+)/)) ? 'Android ' + m[1] : (m = u.match(/(?:iPhone|CPU) OS ([\d_]+)/)) ? 'iOS ' + m[1].replace(/_/g, '.') : /Windows NT/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'macOS' : /CrOS/.test(u) ? 'ChromeOS' : /Linux/.test(u) ? 'Linux' : '';
+  return [br, os].filter(Boolean).join(' on ') || (u ? u.slice(0, 40) : '');
+}
+
+const PERMISSION_FIX = 'Google has not given your Gmail script permission for this yet: in Quick Sign, Settings, Gmail Inbox, tap Allow (one time)';
+function friendlyReason_(r) {
+  const s = String(r || '');
+  return /permission/i.test(s) ? PERMISSION_FIX : s;
+}
+
+/** Whether Google still needs the owner's OK for something the code uses, and the page to give it. */
+function authState_() {
+  try {
+    const info = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL);
+    if (info.getAuthorizationStatus() === ScriptApp.AuthorizationStatus.REQUIRED) return { need: true, url: String(info.getAuthorizationUrl() || '') };
+    return { need: false };
+  } catch (e) { return null; }
+}
+
+function certificate_(d, finalHash) {
+  let tz = 'UTC';
+  try { tz = Session.getScriptTimeZone() || 'UTC'; } catch (e) { /* UTC */ }
+  const when = function (ms) { return ms ? Utilities.formatDate(new Date(ms), tz, 'MMM d, yyyy, h:mm:ss a z') : ''; };
+  const log = d.log || [];
+  const first = function (f) { for (let i = 0; i < log.length; i++) if (f(log[i])) return log[i]; return null; };
+  const last = function (f) { for (let i = log.length - 1; i >= 0; i--) if (f(log[i])) return log[i]; return null; };
+  const seen = function (e) { return [e.ip ? 'IP ' + e.ip : '', deviceOf_(e.ua)].filter(Boolean); };
+  const started = first(function (e) { return e.e === 'started'; });
+  const done = last(function (e) { return e.e === 'completed'; });
+  const declined = last(function (e) { return e.e === 'declined'; });
+  const ended = last(function (e) { return e.e === 'void' || e.e === 'expired'; });
+  const waiting = d.s[d.i] || {};
+  const status = d.status === 'done' ? { word: 'Completed', at: done && done.at, tone: 'ok' }
+    : d.status === 'declined' ? { word: 'Declined by ' + ((d.s[declined ? declined.i : d.i] || {}).name || 'a signer'), at: declined && declined.at, tone: 'no' }
+    : d.status === 'void' ? { word: 'Cancelled', at: ended && ended.at, tone: 'no' }
+    : d.status === 'expired' ? { word: 'Expired', at: ended && ended.at, tone: 'no' }
+    : { word: 'Waiting for ' + (waiting.name || 'a signer'), at: 0, tone: 'wait' };
+
+  const parties = [];
+  if (started) parties.push({ role: 'Sent by', name: d.by, email: d.owner || started.email || '', state: '', rows: [{ what: 'Sent it for signing', at: started.at, more: seen(started) }] });
+  log.filter(function (e) { return e.e === 'inperson'; }).forEach(function (e) {
+    parties.push({ role: 'Signed in person', name: e.nm || '', email: '', state: 'Signed', rows: [{ what: "Signed on the sender's phone", at: e.at, more: seen(e) }] });
   });
-  return 'Signing record (' + d.ref + '):\n' + lines.join('\n') + (finalHash ? '\nFinished file SHA-256: ' + finalHash : '') +
-    '\nTimes are from Google\'s clock; IP addresses were looked up by each signer\'s browser.';
+  d.s.forEach(function (x, i) {
+    const mine = log.filter(function (e) { return e.i === i; });
+    const pick = function (k, fromEnd) { const l = mine.filter(function (e) { return e.e === k; }); return l.length ? l[fromEnd ? l.length - 1 : 0] : null; };
+    const sent = pick('sent'), opened = pick('opened'), signed = pick('signed', true), dec = pick('declined', true), up = pick('uploaded', true);
+    const rem = mine.filter(function (e) { return e.e === 'reminded'; });
+    const text = last(function (e) { return e.i === i && (e.e === 'texted' || e.e === 'nottexted'); });
+    const rows = [];
+    if (sent) rows.push({ what: 'Sent the link', at: sent.at, more: text ? [text.e === 'texted' ? 'also texted' + (x.p ? ' to the number ending ' + x.p.slice(-4) : '') : 'not texted: ' + friendlyReason_(text.reason)] : [] });
+    if (rem.length) rows.push({ what: 'Reminded', at: rem[rem.length - 1].at, more: rem.length > 1 ? [rem.length + ' times'] : [] });
+    if (opened) rows.push({ what: 'Opened', at: opened.at, more: seen(opened) });
+    if (up) rows.push({ what: 'Attached files', at: up.at, more: [up.reason || ''] });
+    if (signed) rows.push({ what: 'Signed', at: signed.at, more: seen(signed) });
+    if (dec) rows.push({ what: 'Declined', at: dec.at, more: (dec.reason ? ['"' + dec.reason + '"'] : []).concat(seen(dec)) });
+    const state = signed ? 'Signed' : dec ? 'Declined' : d.status === 'out' && i === d.i ? (opened ? 'Opened, not signed yet' : 'Waiting to sign') : i > d.i ? 'Not sent yet' : 'Did not sign';
+    parties.push({ role: 'Signer ' + (i + 1), name: x.name, email: x.email, state: state, rows: rows });
+  });
+
+  const facts = [['Document', d.title], ['Status', status.word + (status.at ? ', ' + when(status.at) : '')], ['Reference', d.ref]];
+  if (started) facts.splice(2, 0, ['Sent', when(started.at)]);
+  const firstSent = first(function (e) { return e.e === 'sent' && e.h; });
+  const prints = [];
+  if (firstSent) prints.push(['Original document', firstSent.h]);
+  if (finalHash) prints.push(['Finished document', finalHash]);
+  const notes = [];
+  const sealed = last(function (e) { return e.e === 'sealed'; }), notsealed = last(function (e) { return e.e === 'notsealed'; });
+  if (sealed) notes.push(['Tamper seal', 'Sealed with a digital signature over the whole file. Adobe Reader shows any change made after this.']);
+  else if (notsealed) notes.push(['Tamper seal', 'Not sealed: ' + friendlyReason_(notsealed.reason)]);
+  const filed = last(function (e) { return e.e === 'filed' || e.e === 'notfiled'; });
+  if (filed) notes.push(['Google Drive', filed.e === 'filed' ? 'Saved to ' + filed.path : 'Not saved: ' + friendlyReason_(filed.reason)]);
+  if ((d.cc || []).length) notes.push(['Copies to', d.cc.map(function (c) {
+    const got = last(function (e) { return (e.e === 'copied' || e.e === 'notcopied') && e.to === c.email; });
+    return (c.name && c.name !== c.email ? c.name + ' <' + c.email + '>' : c.email) + (got ? (got.e === 'copied' ? ' (sent)' : ' (not sent: ' + friendlyReason_(got.reason) + ')') : '');
+  }).join(', ')]);
+  const permission = log.some(function (e) { return /permission/i.test(String(e.reason || '')); });
+  const auth = permission ? authState_() : null;
+  const foot = 'Times are in ' + tz + ', by Google\'s clock. IP addresses were looked up by each signer\'s own browser. ' +
+    'Fingerprints are SHA-256: any change to a file changes its fingerprint. Made by Quick Sign.';
+
+  // Plain text, for mail apps that show only text.
+  const t = ['CERTIFICATE OF COMPLETION', ''];
+  facts.forEach(function (f) { t.push(f[0] + ': ' + f[1]); });
+  parties.forEach(function (pt) {
+    t.push('', pt.role + ': ' + pt.name + (pt.email ? ' <' + pt.email + '>' : '') + (pt.state ? ' (' + pt.state + ')' : ''));
+    pt.rows.forEach(function (r) { t.push('  ' + r.what + ': ' + when(r.at) + (r.more.length ? ' · ' + r.more.join(' · ') : '')); });
+  });
+  if (prints.length) { t.push('', 'Fingerprints (SHA-256)'); prints.forEach(function (x) { t.push('  ' + x[0] + ': ' + x[1]); }); }
+  if (notes.length) { t.push(''); notes.forEach(function (x) { t.push(x[0] + ': ' + x[1]); }); }
+  if (auth && auth.need && auth.url) t.push('', 'Give the permission now: ' + auth.url);
+  t.push('', foot);
+
+  // HTML, laid out for phones (one column, 600 px at most) and readable on a computer.
+  const esc = function (v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  const tone = { ok: ['#dcfce7', '#166534'], no: ['#fee2e2', '#991b1b'], wait: ['#fef3c7', '#92400e'] };
+  const badge = function (word, k) { const c = tone[k] || tone.wait; return '<span style="display:inline-block;background:' + c[0] + ';color:' + c[1] + ';font-size:12px;font-weight:bold;padding:3px 10px;border-radius:999px">' + esc(word) + '</span>'; };
+  const stateTone = function (s) { return s === 'Signed' ? 'ok' : s === 'Declined' || s === 'Did not sign' ? 'no' : 'wait'; };
+  const label = 'padding:6px 12px 6px 0;color:#64748b;font-size:13px;vertical-align:top;white-space:nowrap';
+  const value = 'padding:6px 0;color:#0f172a;font-size:14px;vertical-align:top';
+  const h = [];
+  h.push('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate;overflow:hidden;font-family:Arial,Helvetica,sans-serif;background:#ffffff">');
+  h.push('<tr><td style="background:#1e3a8a;padding:22px 24px;color:#ffffff"><div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#c7d2fe">Quick Sign</div>' +
+    '<div style="font-size:22px;font-weight:bold;margin-top:4px">Certificate of completion</div></td></tr>');
+  h.push('<tr><td style="padding:18px 24px 6px">' + badge(status.word, status.tone) + '<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:10px;border-collapse:collapse">');
+  facts.forEach(function (f) { h.push('<tr><td style="' + label + '">' + esc(f[0]) + '</td><td style="' + value + (f[0] === 'Document' ? ';font-weight:bold' : '') + '">' + esc(f[1]) + '</td></tr>'); });
+  h.push('</table></td></tr>');
+  h.push('<tr><td style="padding:10px 24px 4px"><div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#64748b;font-weight:bold;margin-bottom:8px">Signatures</div>');
+  parties.forEach(function (pt) {
+    h.push('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:10px;border-collapse:separate;margin:0 0 10px"><tr><td style="padding:12px 14px">');
+    h.push('<div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#64748b">' + esc(pt.role) + '</div>');
+    h.push('<div style="font-size:16px;font-weight:bold;color:#0f172a;margin-top:2px">' + esc(pt.name) + (pt.state ? ' &nbsp;' + badge(pt.state, stateTone(pt.state)) : '') + '</div>');
+    if (pt.email) h.push('<div style="font-size:13px;color:#475569">' + esc(pt.email) + '</div>');
+    if (pt.rows.length) {
+      h.push('<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:8px;border-collapse:collapse;width:100%">');
+      pt.rows.forEach(function (r) {
+        h.push('<tr><td style="' + label + ';width:110px">' + esc(r.what) + '</td><td style="' + value + '">' + esc(when(r.at)) +
+          (r.more.length ? '<div style="font-size:12px;color:#64748b">' + r.more.map(esc).join(' &middot; ') + '</div>' : '') + '</td></tr>');
+      });
+      h.push('</table>');
+    }
+    h.push('</td></tr></table>');
+  });
+  h.push('</td></tr>');
+  if (prints.length || notes.length) {
+    h.push('<tr><td style="padding:6px 24px 4px"><table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%">');
+    prints.forEach(function (x) {
+      h.push('<tr><td style="' + label + '">' + esc(x[0]) + '<br><span style="font-size:11px">SHA-256</span></td><td style="' + value + ';font-family:Consolas,Menlo,monospace;font-size:11px;word-break:break-all;color:#334155">' + esc(x[1]) + '</td></tr>');
+    });
+    notes.forEach(function (x) { h.push('<tr><td style="' + label + '">' + esc(x[0]) + '</td><td style="' + value + '">' + esc(x[1]) + '</td></tr>'); });
+    h.push('</table></td></tr>');
+  }
+  if (auth && auth.need && auth.url) {
+    h.push('<tr><td style="padding:8px 24px"><a href="' + esc(auth.url) + '" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;font-size:14px">Give the permission now</a></td></tr>');
+  }
+  h.push('<tr><td style="padding:12px 24px 18px;font-size:12px;line-height:1.5;color:#64748b;border-top:1px solid #f1f5f9">' + esc(foot) + '</td></tr></table>');
+  return { text: t.join('\n'), html: h.join('') };
+}
+
+/** An email body: a few words, then the certificate. */
+function certEmail_(intro, cert) {
+  const esc = function (v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  return {
+    plain: intro + '\n\n' + cert.text,
+    html: '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
+      '<p style="margin:0 0 16px">' + esc(intro).replace(/\n/g, '<br>') + '</p>' + cert.html + '</div>'
+  };
+}
+
+// The record as plain text (kept for callers that want it): the certificate's text copy.
+function recordText_(d, finalHash) {
+  return certificate_(d, finalHash).text;
 }
 
 /** A signer finished: the next signer's turn, or the finished PDF back on the original email. */
@@ -726,7 +905,7 @@ function signerDone_(body) {
     logEv_(d, { e: 'completed', h: hDone });
     const filed = fileFinal_(d, bytes);
     saveDoc_(d);
-    const record = recordText_(d, hDone) + (filed ? '\nSaved to Google Drive: ' + filed : '');
+    const cert = certificate_(d, hDone);
     const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
     // One copy each, never two (his words, 2026-12-26: "only one though not 2 duplicates"):
     // the reply on the email it came in on (or, for a PDF from anywhere else, a copy to you),
@@ -736,21 +915,22 @@ function signerDone_(body) {
     had[owner] = true;
     const ups = uploadBlobs_(d);
     const upNote = ups.length ? '\n\nFiles the signers attached: ' + ups.map(function (b) { return b.getName(); }).join(', ') + '.' : '';
+    const mine = certEmail_(FINAL_TEXT + upNote, cert);
     if (d.o) {
       const f = find_(d.o);
-      f.msg.reply(FINAL_TEXT + upNote + '\n\n' + record, { attachments: [blob].concat(ups) });
+      f.msg.reply(mine.plain, { htmlBody: mine.html, attachments: [blob].concat(ups) });
       f.msg.getThread().addLabel(doneLabel_());
       had[addressOf_(f.msg.getReplyTo() || f.msg.getFrom())] = true;
     } else if (owner) {
-      GmailApp.sendEmail(owner, 'Signed: ' + d.title, FINAL_TEXT + upNote + '\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)].concat(ups) });
+      GmailApp.sendEmail(owner, 'Signed: ' + d.title, mine.plain, { htmlBody: mine.html, attachments: [blob.copyBlob().setName(d.n)].concat(ups) });
     }
     d.s.forEach(function (x) {
       const a = addressOf_(x.email);
       if (had[a]) return;
       had[a] = true;
       try {
-        GmailApp.sendEmail(x.email, 'Signed: ' + d.title,
-          'Everyone has signed "' + d.title + '". Your copy is attached.\n\n' + record, { attachments: [blob.copyBlob().setName(d.n)] });
+        const m = certEmail_('Everyone has signed "' + d.title + '". Your copy is attached.', cert);
+        GmailApp.sendEmail(x.email, 'Signed: ' + d.title, m.plain, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] });
       } catch (e) { /* the finished copy is on the original email either way */ }
     });
     (d.cc || []).forEach(function (x) {
@@ -758,9 +938,8 @@ function signerDone_(body) {
       if (had[a]) return;
       had[a] = true;
       try {
-        GmailApp.sendEmail(x.email, 'Signed: ' + d.title,
-          'Hello ' + x.name + ',\n\nEveryone has signed "' + d.title + '". ' + d.by + ' asked for you to get a copy for your records; you do not need to sign anything. It is attached.\n\n' + record,
-          { attachments: [blob.copyBlob().setName(d.n)] });
+        const m = certEmail_('Hello ' + x.name + ',\n\nEveryone has signed "' + d.title + '". ' + d.by + ' asked for you to get a copy for your records; you do not need to sign anything. It is attached.', cert);
+        GmailApp.sendEmail(x.email, 'Signed: ' + d.title, m.plain, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] });
         logEv_(d, { e: 'copied', to: x.email, nm: x.name });
       } catch (e) { logEv_(d, { e: 'notcopied', to: x.email, nm: x.name, reason: String(e && e.message || e).slice(0, 120) }); }
     });
@@ -806,11 +985,11 @@ function signerDecline_(body) {
     d.status = 'declined';
     logEv_(d, { e: 'declined', i: d.i, ip: c.ip, ua: c.ua, reason: reason });
     saveDoc_(d);
-    const text = who.name + ' <' + who.email + '> declined to sign "' + d.title + '"' + (reason ? ': "' + reason + '"' : '.') + '\n\n' + recordText_(d, '');
+    const m = certEmail_(who.name + ' <' + who.email + '> declined to sign "' + d.title + '"' + (reason ? ': "' + reason + '"' : '.'), certificate_(d, ''));
     if (d.o) {
-      try { find_(d.o).msg.reply(text); } catch (e) { GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, text); }
+      try { find_(d.o).msg.reply(m.plain, { htmlBody: m.html }); } catch (e) { GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, m.plain, { htmlBody: m.html }); }
     } else if (d.owner) {
-      GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, text);
+      GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, m.plain, { htmlBody: m.html });
     }
     callback_(d, 'declined', { signer: { name: who.name, email: who.email, key: who.key }, reason: reason });
     return { declined: true, by: d.by };

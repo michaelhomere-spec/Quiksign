@@ -87,7 +87,8 @@ is offered only on a phone that is not connected yet.
 The script from 2026-12-26 adds sending a PDF on to other signers (see
 [GUIDED_SIGNING.md](GUIDED_SIGNING.md), section 3) and its own check against
 sending the same signed copy twice. To get it, paste
-`apps-script/QuickSignInbox.gs` over the old code, save, then **Deploy →
+`apps-script/QuickSignInbox.gs` over the old code, save, press **Run**
+(`authorizeQuickSign` is already picked) and allow what Google asks, then **Deploy →
 Manage deployments → the pencil (Edit) → Version: New version → Deploy**
 (Settings → Gmail Inbox copies the script and shows these steps when it is
 needed). The Web app URL stays the same. Without it, everything else works as

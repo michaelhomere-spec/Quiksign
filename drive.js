@@ -468,8 +468,10 @@
     [
       'Tap "Copy the updated script" below.',
       'Open your Quick Sign script at script.google.com (easier on a computer). Select all of the code, paste the new script over it, and tap Save.',
+      // A new version alone never asks for a new permission (2026-12-27: texts and Drive
+      // failed for that reason); running a function in the editor does.
+      'Tap Run at the top (authorizeQuickSign is already picked). Google asks for permissions: Review permissions → your account → Advanced → Go to Quick Sign (unsafe) → Allow.',
       'Deploy → Manage deployments → the pencil (Edit) → Version: New version → Deploy.',
-      what === 'drive' ? 'Google asks to let the script use Google Drive: Allow.' : 'If Google asks for permissions: Allow.',
       'Come back here and tap Check again.'
     ].forEach((t) => ol.append(el('li', null, t)));
     return ol;
@@ -621,7 +623,7 @@
   // shows once (Settings → Notifications → "Quick Sign: text the signing link") is pasted
   // here and kept by his Gmail script, never on this phone. Then a signer given a mobile
   // number is also texted their link from his BlueKeys number. Script Inbox only.
-  let textChecked = false, textOld = false, sealOld = false;
+  let textChecked = false, textOld = false, sealOld = false, authNeed = null;
   function textCard() {
     const cfg = QS.getInbox();
     if (!cfg || cfg.method === 'google') return null;
@@ -631,7 +633,8 @@
         const on = !!j.text;
         textOld = !(j.v >= 6);
         sealOld = !(j.v >= 7);
-        if (on !== !!QS.readJSON('qs.textOn') || textOld || sealOld) { QS.writeJSON('qs.textOn', on); render(); }
+        authNeed = j.auth && j.auth.need ? { url: String(j.auth.url || '') } : null;
+        if (on !== !!QS.readJSON('qs.textOn') || textOld || sealOld || authNeed) { QS.writeJSON('qs.textOn', on); render(); }
       }).catch(() => {});
     }
     const on = !!QS.readJSON('qs.textOn');
@@ -667,6 +670,30 @@
       try { await QS.apiPost({ action: 'textlink', off: true }); QS.writeJSON('qs.textOn', false); render(); toast('Text links are off'); }
       catch (e) { toast('Could not turn it off: ' + e.message, 6000); }
     }, 'ghost wide'));
+    return c;
+  }
+
+  // Google's OK (2026-12-27): his first real test found texts and Drive refused, "You do not
+  // have permission to call UrlFetchApp.fetch". Deploying a new version does not ask for a
+  // permission the old code did not use; his script (v11) says when one is missing and hands
+  // over Google's own page to give it. Shown first, because nothing else works until then.
+  function permCard() {
+    if (!authNeed) return null;
+    const c = card('Google needs your OK (one time)',
+      p('Your Gmail script cannot text signing links or save to Google Drive yet: Google has not given it those permissions. Deploying a new version does not ask by itself.'));
+    c.dataset.permCard = 'need';
+    if (authNeed.url) c.append(btn('Allow', () => window.open(authNeed.url, '_blank', 'noopener'), 'primary wide'),
+      p('Google opens its own page: pick your account, then Advanced → Go to Quick Sign (unsafe) → Allow. "Unsafe" only means Google has not reviewed a script you wrote for yourself.', 'set-text muted'));
+    const ol = el('ol', 'set-steps');
+    ['Or on a computer: open your script at script.google.com.', 'Tap Run at the top (authorizeQuickSign is already picked).', 'Review permissions → your account → Advanced → Go to Quick Sign (unsafe) → Allow.']
+      .forEach((t) => ol.append(el('li', null, t)));
+    c.append(ol, link('Open script.google.com', APPS_SCRIPT_HOME), btn('Check again', async () => {
+      try {
+        const j = await QS.api('ping');
+        authNeed = j.auth && j.auth.need ? { url: String(j.auth.url || '') } : null;
+        render(); toast(authNeed ? 'Google still needs your OK.' : 'Done: texts and Drive can work now.', 5000);
+      } catch (e) { toast('Could not reach your Gmail script: ' + e.message, 6000); }
+    }, 'wide'));
     return c;
   }
 
@@ -715,7 +742,8 @@
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
-    body.append(...[driveCard(), inboxCard(), textCard(), sealCard(), assistantCard(), shareCard()].filter(Boolean));
+    const text = textCard(); // asks the script once, which also says whether Google's OK is missing
+    body.append(...[permCard(), driveCard(), inboxCard(), text, sealCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;

@@ -267,12 +267,20 @@ address and device each signer's browser reported (the IP is looked up at
 ipify.org by the browser, because Google's script cannot see it), and a
 SHA-256 fingerprint of each version.
 
-- The finished PDF ends with a **Signing certificate** page: the sender and
-  each signer with their email, when they were sent it, opened it and signed,
-  their IP and device, and the original document's SHA-256. (The last
-  signature is timed from that signer's device, as it was sent.)
-- The finished-copy emails carry the whole record as text, including the
-  finished file's own SHA-256, so the file can be checked later.
+- The finished PDF ends with a **Certificate of completion** page (one page for
+  a usual document): the document, its status, who sent it and when, then a
+  card for each signer with their email and each step (sent the link, opened,
+  signed) with its time, IP and device ("Chrome 146 on Android 15"), and the
+  fingerprints (SHA-256) of the original document and the signed pages. The
+  last signature is timed from that signer's device, as it was sent.
+- The finished-copy emails carry the same certificate, laid out as an HTML
+  email (a plain-text copy for mail apps that show only text), including the
+  finished file's own SHA-256, so the file can be checked later. Copies,
+  Google Drive and the tamper seal are on it too. Times are in the script's
+  time zone (Apps Script: Project Settings → Time zone).
+- Something Google has not given the script permission for (texting a link,
+  saving to Drive) is said in words on the certificate, with a **Give the
+  permission now** button. Script `v: 11`.
 
 ### Decline, cancel, reminders, and where each one stands
 
