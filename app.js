@@ -817,6 +817,7 @@
   // Signature picker. replaceItem = a placed signature to swap; null = place a new one.
   let pickerReplace = null;
   function openPicker(replaceItem = null) {
+    if (needsConsent()) { askConsent().then((ok) => { if (ok) openPicker(replaceItem); }); return; }
     if (!pages.length) return;
     const sigs = getSigs();
     if (!sigs.length) { toast('Draw a signature first'); openPad(null, 'editor', replaceItem); return; }
@@ -995,6 +996,19 @@
         }
       });
     }
+    // Fields placed by position (v13, BlueKeys parity): page 1 = first, points from the top-left
+    // corner of the page as shown, signer 1 = first in the order. Not tags, so never shifted.
+    const PLACED = { sig: 'sig', init: 'init', date: 'date', text: 'text', check: 'check', choice: 'choice' };
+    ((docSign && Array.isArray(docSign.fields)) ? docSign.fields : []).forEach((f, n) => {
+      const pi = (Number(f && f.p) | 0) - 1, kind = PLACED[f && f.k];
+      if (!kind || pi < 0 || pi >= pages.length || !(Number(f.s) >= 1)) return;
+      const pg = pages[pi], W = Number(f.w) / pg.w, H = Number(f.h) / pg.h;
+      if (!(W > 0 && H > 0)) return;
+      out.push({ key: `pos:${n}`, name: '', kind, who: 'signer' + Number(f.s), page: pi, prefilled: false,
+        options: Array.isArray(f.n) ? f.n.map(String) : [], optional: !!f.o, label: String(f.l || ''), tagged: false, placed: true,
+        value: f.v === true || typeof f.v === 'string' ? f.v : null,
+        x: clamp(Number(f.x) / pg.w, 0, 1), y: clamp(Number(f.y) / pg.h, 0, 1), w: Math.min(W, 1), h: Math.min(H, 1) });
+    });
     // Dropbox Sign counts signers from 0 when a document uses signer0.
     if (zeroBased) out.forEach((f) => { const m = f.tagged && f.who.match(/^signer(\d+)$/); if (m) f.who = 'signer' + (Number(m[1]) + 1); });
     // tenant_* and landlord_* beside numbered signers are signer 1 and signer 2.
@@ -1019,7 +1033,10 @@
     const all = await findGuideFields();
     const me = guideWho();
     const fields = all.filter((f) => f.who === me && !f.prefilled);
-    otherFields = all.filter((f) => f.who && f.who !== me && !f.prefilled && !fieldDone(f));
+    // On a link, the signers before this one have signed already: their boxes are not drawn
+    // again over what they put in (tags stay in the page; placed fields come with every link).
+    const before = new Set(docSign && Array.isArray(docSign.signers) ? docSign.signers.slice(0, Math.max(0, (docSign.step || 1) - 1)).map((x) => x.key) : []);
+    otherFields = all.filter((f) => f.who && f.who !== me && !before.has(f.who) && !f.prefilled && !fieldDone(f));
     drawOtherFields();
     if (!fields.length) return;
     guide = { fields, cur: -1, active: false };
@@ -1037,6 +1054,13 @@
       node.onclick = (e) => { e.stopPropagation(); guide.active = true; guide.cur = guide.fields.indexOf(f); fillCurrent(); };
       f.el = node; pg.guides.append(node);
     });
+    // A placed field the sender gave a value (a name, a choice, a box ticked) starts filled; the
+    // signer can still change it like anything else on the page.
+    for (const f of fields) {
+      if (f.value == null || fieldDone(f)) continue;
+      if (f.kind === 'check' && f.value === true) fieldItem(f, 'X');
+      else if ((f.kind === 'text' || f.kind === 'choice') && typeof f.value === 'string' && f.value) fieldItem(f, f.value);
+    }
     const left = fields.filter((f) => !fieldDone(f)).length;
     refreshGuide();
     if (left) { guide.active = true; goField(nextOpen(-1), false); }
@@ -1257,6 +1281,7 @@
 
   async function fillCurrent() {
     if (!guide || guide.cur < 0) return;
+    if (needsConsent() && !(await askConsent())) return;
     const f = guide.fields[guide.cur];
     if (fieldDone(f)) { goField(nextOpen(guide.cur)); return; }
     if (f.kind === 'date' || f.kind === 'check') { fillField(f, null); return; }
@@ -1289,19 +1314,28 @@
     fillField(f, s);
   }
 
-  async function fillField(f, s, value) {
-    if (!guide || !pages[f.page]) return;
+  // The item that fills a check, date, text or choice field: an X in the middle of a box, or
+  // words on the field's line.
+  function fieldItem(f, text) {
     const pg = pages[f.page];
     const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
     if (f.kind === 'check') {
       // An X filling the box (Helvetica has no check mark), in the middle.
       const size = clamp(Math.min(W, H) * 1.05, 6, 18);
       addItem({ page: f.page, type: 'text', text: 'X', fs: size / pg.w, x: clamp((f.x * pg.w + (W - size * 0.67) / 2) / pg.w, 0, 1), y: clamp((f.y * pg.h + (H - size) / 2) / pg.h, 0, 1), field: f.key });
-    } else if (f.kind === 'date' || f.kind === 'text' || f.kind === 'choice') {
-      const size = clamp(H * 0.7, 7, 14);
-      const T = f.y * pg.h + Math.max(0, (H - size * 1.2) / 2);
-      addItem({ page: f.page, type: 'text', text: f.kind === 'date' ? today() : String(value || ''), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
-    } else {
+      return;
+    }
+    const size = clamp(H * 0.7, 7, 14);
+    const T = f.y * pg.h + Math.max(0, (H - size * 1.2) / 2);
+    addItem({ page: f.page, type: 'text', text: String(text || ''), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
+  }
+  async function fillField(f, s, value) {
+    if (!guide || !pages[f.page]) return;
+    const pg = pages[f.page];
+    const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
+    if (f.kind === 'check') fieldItem(f, 'X');
+    else if (f.kind === 'date' || f.kind === 'text' || f.kind === 'choice') fieldItem(f, f.kind === 'date' ? today() : String(value || ''));
+    else {
       const img = await loadImg(s.src);
       const ratio = img.height / img.width;
       // Inside the field, on its bottom edge, scaled to fit (2026-12-26: a 200x28 field let a
@@ -2461,13 +2495,25 @@
     const rec = await getRecord().catch(() => null);
     if (rec && rec.completed) { toast(`You already sent this back on ${when(rec.completed)}.`, 5000); return; }
     if (rec && rec.declined) { toast('You declined this one.', 5000); return; }
-    const left = guide ? guide.fields.filter((f) => !fieldDone(f)).length : 0;
+    if (needsConsent() && !(await askConsent())) return;
+    const open = guide ? guide.fields.filter((f) => !fieldDone(f)) : [];
+    // Required fields must be filled (v13, as SignWell does); optional ones can be left empty.
+    // A plain check_ box from a form is never required.
+    const must = open.filter((f) => !f.optional && !(f.kind === 'check' && !f.tagged && !f.placed));
+    if (must.length) {
+      toast(`Fill ${must.length === 1 ? 'the required field' : `the ${must.length} required fields`} first. Tap Decline if you will not sign.`, 7000);
+      guide.active = true; goField(guide.fields.indexOf(must[0]));
+      return;
+    }
+    const left = open.length;
     if (left && !confirm(`${left} of your fields ${left === 1 ? 'is' : 'are'} still empty. Send it back anyway?`)) return;
     if (sign.up && sign.ask && !signerFiles.length && !confirm(`${sign.by} asked you to attach: ${sign.ask}. Send without attaching anything?`)) return;
     if (!left && !confirm(`Send your signed copy back to ${sign.by}${signerFiles.length ? ` with ${signerFiles.length} attached file${signerFiles.length === 1 ? '' : 's'}` : ''}?`)) return;
     busy(signerFiles.length ? 'Sending back with your files…' : 'Sending back…');
     const me = await clientInfo();
     let out = await buildPdf();
+    // A test document (v13): marked on every page by the first signer, so every copy says so.
+    if (sign.test && (sign.step || 1) === 1) { try { out = await stampTest(out); } catch (e) { console.warn('Quick Sign: no test mark', e); } }
     // The last signature: the signing certificate goes on as the last page.
     if (sign.step >= sign.of && sign.log) {
       try { out = await addCertificate(out, sign, me); } catch (e) { console.warn('Quick Sign: no certificate page', e); }
@@ -2493,6 +2539,23 @@
       : j.next ? `Done. ${j.next} signs next. You get a copy by email when everyone has signed.`
         : `Done. Sent back to ${sign.by}.`, 9000);
     closeEditor();
+  }
+
+  // "TEST DOCUMENT" across the top of every page and faintly across the middle (v13).
+  async function stampTest(bytes) {
+    const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
+    const doc = await PDFDocument.load(bytes);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const red = rgb(0.75, 0.1, 0.1);
+    const line = 'TEST DOCUMENT - NOT A REAL AGREEMENT';
+    for (const page of doc.getPages()) {
+      const { width: W, height: H } = page.getSize();
+      const size = Math.max(7, Math.min(11, W / 55));
+      page.drawText(line, { x: (W - bold.widthOfTextAtSize(line, size)) / 2, y: H - size - 6, size, font: bold, color: red, opacity: 0.9 });
+      const big = Math.min(W, H) / 5;
+      page.drawText('TEST', { x: W * 0.2, y: H * 0.35, size: big, font: bold, color: red, opacity: 0.12, rotate: degrees(35) });
+    }
+    return doc.save();
   }
 
   // What a signer's browser says about itself, for the signing record: its IP address (looked
@@ -2568,7 +2631,7 @@
       if (first) {
         page.drawRectangle({ x: 0, y: H - 88, width: W, height: 88, color: navy });
         page.drawText('QUICK SIGN', { x: M, y: H - 36, size: 9, font: bold, color: rgb(0.78, 0.82, 0.99) });
-        page.drawText('Certificate of completion', { x: M, y: H - 64, size: 24, font: bold, color: white });
+        page.drawText(sign.test ? 'Certificate of completion (test)' : 'Certificate of completion', { x: M, y: H - 64, size: 24, font: bold, color: white });
         y = H - 110;
       } else {
         page.drawText('Certificate of completion (continued)', { x: M, y: H - 44, size: 9, font: bold, color: grey });
@@ -2586,6 +2649,7 @@
     // The sender's own step goes here, not in a card of its own: it is one line.
     if (started) facts.push(['Sent by', `${started.name || sign.by}${started.email ? ' <' + started.email + '>' : ''}`], ['Sent', when(started.at), [started.ip ? 'IP ' + started.ip : '', started.ua ? deviceOf(started.ua) : ''].filter(Boolean).join('  ·  ')]);
     facts.push(['Reference', sign.ref || ''], ['Pages', `${before} signed page${before === 1 ? '' : 's'}, then this certificate`]);
+    if (sign.test) facts.push(['Test', 'A test document: not a real agreement.']);
     const factRows = facts.map(([k, v, sub]) => ({ k, lines: wrap(v, k === 'Document' ? bold : font, 10.5, CW - 130), sub: sub ? wrap(sub, font, 8.5, CW - 130) : [] }));
     const rowH = (r) => r.lines.length * 14 + r.sub.length * 11 + 4;
     const factH = 14 + factRows.reduce((n, r) => n + rowH(r), 0) + 10;
@@ -2605,9 +2669,10 @@
     const parties = [];
     log.filter((x) => x.e === 'inperson').forEach((x) => parties.push({ role: 'Signed in person', name: x.name, email: '', state: 'Signed', rows: [["Signed on the sender's phone", x.at, x.ip, x.ua]] }));
     (sign.signers || []).forEach((s, i) => {
-      const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'signed'));
+      const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'consented' || x.e === 'signed'));
       const email = (mine.find((x) => x.email) || {}).email || (i === sign.step - 1 ? sign.email : '');
-      const rows = mine.map((x) => [{ sent: 'Sent the link', opened: 'Opened', signed: 'Signed' }[x.e], x.at, x.ip, x.ua]);
+      const rows = mine.map((x) => [{ sent: 'Sent the link', opened: 'Opened', consented: 'Agreed to e-sign', signed: 'Signed' }[x.e], x.at, x.ip, x.ua]);
+      if (i === sign.step - 1 && sign.agreed && !mine.some((x) => x.e === 'consented')) rows.push(['Agreed to e-sign', sign.agreed, me.ip, me.ua]);
       if (i === sign.step - 1) rows.push(['Signed', Date.now(), me.ip, me.ua]);
       parties.push({ role: `Signer ${i + 1}`, name: s.name, email, state: rows.some((r) => r[0] === 'Signed') ? 'Signed' : '', rows });
     });
@@ -2769,7 +2834,9 @@
   function signBanner() {
     const old = $('pages').querySelector('.sign-banner:not(.inperson-banner)'); if (old) old.remove();
     const b = el('div', 'sign-banner');
+    if (docSign.test) b.append(el('span', 'test-pill', 'TEST'));
     b.append(el('span', 'sign-banner-text', `${docSign.by} asks you to sign${docSign.of > 1 ? ` · signer ${docSign.step} of ${docSign.of}` : ''}`));
+    if (needsConsent()) { const a = btn('Agree to sign', () => askConsent(), 'small'); a.id = 'bannerAgree'; b.append(a); }
     // Only a script that takes files (v10) gets an Attach button: an older one would drop them.
     if (docSign.up) b.append(btn(signerFiles.length ? `Files (${signerFiles.length})` : 'Attach files', pickSignerFiles, 'small ghost sign-attach'));
     b.append(btn('Decline', declineAsSigner, 'small ghost'));
@@ -3098,6 +3165,52 @@
   }
   // An access code (2026-12-26): the sender gives it to the signer themselves; nothing of the
   // document is sent until it is right. Wrong five times locks the link (the script says so).
+  // Agreeing to sign electronically (v13, BlueKeys parity: "one plain agree step before
+  // signing, time-stamped on the certificate"). Asked once per signer on a signing link, before
+  // anything is signed; the script records it on Google's clock. Reading the document and
+  // declining never need it.
+  const needsConsent = () => !!(docSign && docSign.cons && !docSign.agreed);
+  let consentOpen = null;
+  function askConsent() {
+    if (!needsConsent()) return Promise.resolve(true);
+    if (consentOpen) return consentOpen;
+    consentOpen = new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet consent-sheet');
+      const cardEl = el('div', 'sheet-card');
+      const done = (v) => { wrap.remove(); consentOpen = null; resolve(v); };
+      cardEl.append(el('p', null, 'Agree to sign electronically'),
+        el('p', 'muted small route-note', `${docSign.by} asks you to sign ${docSign.title || 'this document'}.`),
+        el('p', 'small consent-text', 'By tapping I agree, you agree to use electronic records and signatures for this document, and that your electronic signature counts the same as one on paper.'),
+        el('p', 'small consent-text', `You can read the whole document first. You can ask ${docSign.by} for a paper copy instead, or decline to sign.`));
+      const col = el('div', 'col');
+      const go = btn('I agree', async () => { go.disabled = true; const ok = await recordConsent(); go.disabled = false; if (ok) done(true); }, 'primary big');
+      go.id = 'consentAgree';
+      const later = btn('Read the document first', () => done(false), 'ghost'); later.id = 'consentLater';
+      const no = btn('Decline to sign', () => { done(false); declineAsSigner(); }, 'ghost'); no.id = 'consentDecline';
+      col.append(go, later, no);
+      cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+    });
+    return consentOpen;
+  }
+  async function recordConsent() {
+    busy('Saving your agreement…');
+    try {
+      const me = await clientInfo();
+      const res = await fetch(scriptUrl(docSign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'sconsent', t: docSign.key, ip: me.ip, ua: me.ua, ...(docSign.code ? { code: docSign.code } : {}) }) });
+      const j = await res.json();
+      busy('');
+      if (!j.ok) { toast((j.error || 'Could not save your agreement') + '.', 8000); return false; }
+      docSign.agreed = Number(j.at) || Date.now();
+      await saveNow({ sign: docSign });
+      signBanner();
+      return true;
+    } catch (e) {
+      busy('');
+      toast('Could not save your agreement. Check your connection and try again.', 8000);
+      return false;
+    }
+  }
   function askAccessCode(by, title, problem) {
     return new Promise((resolve) => {
       const wrap = el('div', 'sheet route-sheet code-sheet');
@@ -3146,8 +3259,12 @@
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
-      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true, tz: String(j.tz || '').slice(0, 60) };
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true, tz: String(j.tz || '').slice(0, 60),
+      // v13 (2026-12-28, BlueKeys parity): fields placed by position, a test document, and the
+      // agreement to sign electronically (asked once, before signing).
+      fields: Array.isArray(j.fields) ? j.fields.slice(0, 150) : [], test: j.test === true, cons: j.cons === true, agreed: Number(j.agreed) || 0 };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
+    if (needsConsent() && !(await askConsent())) return;
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
   }
