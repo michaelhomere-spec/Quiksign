@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick Sign</title>
+<meta name="claude:search" content="A product website for Quick Sign, a phone-first app for signing PDFs and sending them out for signature. It shows the app's features, how signing works in three steps, and a button to open the web app. Bold blue landing page with a phone mock-up of a guided signing screen, like an e-signature or DocuSign-style product site.">
+<meta name="description" content="Sign PDFs on your phone and send them out for signature. Guided signing, signing order, audit certificate and tamper seal.">
+<meta name="theme-color" content="#1d4ed8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--blue:#1d4ed8;--deep:#0b1f5c;--sky:#dbe6ff;--accent:#facc15;--bg:light-dark(#ffffff,#0a1230);--ink:light-dark(#0b1533,#eef2ff);--soft:light-dark(#4a5578,#b7c2e6);--card:light-dark(#f3f6ff,#121d45);--line:light-dark(#dfe6fb,#22305f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-x:clip}
+a{color:inherit}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+header{background:var(--blue);color:#fff;position:sticky;top:0;z-index:5}
+nav{display:flex;align-items:center;gap:20px;height:64px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px;text-decoration:none}
+.logo svg{flex:none}
+nav .links{display:flex;gap:22px;margin-left:auto;align-items:center}
+nav .links a{text-decoration:none;font-weight:500;opacity:.9}
+nav .links a:hover{opacity:1}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 20px;border-radius:12px;font-weight:700;text-decoration:none;border:2px solid transparent;transition:transform .15s}
+.btn:hover{transform:translateY(-1px)}
+.btn:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.btn.y{background:var(--accent);color:#0b1533}
+.btn.w{background:#fff;color:var(--blue)}
+.btn.o{border-color:#fff;color:#fff}
+@media(max-width:720px){nav .links a:not(.btn){display:none}}
+.hero{background:var(--blue);color:#fff;padding:56px 0 72px}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:48px;align-items:center}
+h1{font-size:clamp(36px,5.4vw,56px);line-height:1.05;margin:0 0 18px;letter-spacing:-.02em}
+.hero p{font-size:19px;max-width:34ch;margin:0 0 28px;color:#e3eaff}
+.cta{display:flex;flex-wrap:wrap;gap:12px}
+.note{font-size:14px;color:#c9d6ff;margin-top:18px}
+.phone{justify-self:center;width:min(330px,100%);aspect-ratio:9/18.5;background:#0b1533;border-radius:44px;padding:12px;box-shadow:0 30px 60px rgba(0,0,0,.35),0 0 0 2px #2a3d7a inset}
+.screen{height:100%;background:#eef2fb;border-radius:34px;overflow:hidden;display:flex;flex-direction:column;color:#0b1533}
+.bar{background:#fff;padding:14px 16px 10px;display:flex;align-items:center;justify-content:space-between;font-size:13px;border-bottom:1px solid #dfe6fb}
+.bar b{font-size:14px}
+.prog{height:4px;background:#dfe6fb}.prog i{display:block;height:100%;width:66%;background:var(--blue)}
+.page{flex:1;margin:14px;background:#fff;border-radius:6px;padding:16px 14px;box-shadow:0 2px 8px rgba(11,21,51,.08);font-size:9px;line-height:1.7;color:#7a84a3;position:relative}
+.page h4{margin:0 0 8px;font-size:11px;color:#0b1533}
+.l{height:5px;background:#e6ebf7;border-radius:3px;margin:6px 0}
+.sig{position:relative;margin-top:16px;border-bottom:1.5px solid #0b1533;height:34px;display:flex;align-items:flex-end;font:600 28px/1 Caveat,cursive;color:var(--blue);padding-left:6px}
+.sig.todo{border-color:#0b1533;background:rgba(250,204,21,.25);color:transparent}
+.cap{font-size:8px;color:#7a84a3;margin-top:3px}
+.flag{position:absolute;left:-14px;margin-top:-30px;background:var(--accent);color:#0b1533;font:700 10px/1 Inter,sans-serif;padding:7px 10px 7px 8px;border-radius:0 6px 6px 0;box-shadow:0 2px 6px rgba(0,0,0,.2)}
+.foot{background:#fff;padding:12px 16px 18px;display:flex;gap:8px}
+.foot span{flex:1;text-align:center;border-radius:10px;padding:10px 0;font-weight:700;font-size:13px;background:var(--blue);color:#fff}
+.foot span.g{background:#eef2fb;color:#0b1533}
+@media(max-width:860px){.hero .wrap{grid-template-columns:minmax(0,1fr)}.phone{width:min(280px,80%)}}
+section{padding:72px 0}
+h2{font-size:clamp(30px,4vw,42px);line-height:1.08;margin:0 0 12px;letter-spacing:-.015em}
+.lead{color:var(--soft);font-size:18px;max-width:60ch;margin:0 0 36px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:16px}
+.f{background:var(--card);border-radius:16px;padding:22px}
+.f h3{margin:12px 0 6px;font-size:18px}
+.f p{margin:0;color:var(--soft);font-size:15.5px}
+.ic{width:42px;height:42px;border-radius:12px;background:var(--blue);display:grid;place-items:center}
+.ic svg{width:22px;height:22px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.how{background:var(--deep);color:#fff}
+.how .lead{color:#b7c2e6}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;counter-reset:s}
+.st{border-top:4px solid var(--accent);padding-top:18px}
+.st b{display:block;font-size:44px;line-height:1;color:var(--accent);margin-bottom:10px}
+.st h3{margin:0 0 6px;font-size:20px}
+.st p{margin:0;color:#c9d6ff}
+@media(max-width:760px){.steps{grid-template-columns:minmax(0,1fr)}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:start}
+@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}}
+ul.chk{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+ul.chk li{display:flex;gap:12px;font-size:17px}
+ul.chk li::before{content:"";flex:none;width:22px;height:22px;margin-top:2px;border-radius:50%;background:var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5L19 7'/%3E%3C/svg%3E") center/14px no-repeat}
+.seal{background:var(--card);border-radius:20px;padding:26px;border:1px solid var(--line)}
+.seal .row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:15px}
+.seal .row:last-child{border:0}
+.seal .row span:first-child{color:var(--soft)}
+.seal h3{margin:0 0 8px;display:flex;align-items:center;gap:10px}
+.small{font-size:13px;color:var(--soft);margin-top:12px}
+.end{background:var(--blue);color:#fff;text-align:center}
+.end p{color:#e3eaff;font-size:18px;margin:0 auto 26px;max-width:46ch}
+.end .cta{justify-content:center}
+footer{background:var(--deep);color:#b7c2e6;font-size:14px;padding:28px 0}
+footer .wrap{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap"><nav>
+    <a class="logo" href="#top" aria-label="Quick Sign home">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#fff"/><path d="M7 21C10 14 12 11 14 11S11 20 15 20S19 16 25 18" fill="none" stroke="#1d4ed8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 25h16" stroke="#facc15" stroke-width="2.6" stroke-linecap="round"/></svg>
+      Quick Sign
+    </a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#trust">Records</a>
+      <a class="btn w" href="https://michaelhomere-spec.github.io/Quiksign/">Open the app</a>
+    </div>
+  </nav></div>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1>Sign PDFs and send them out, right from your phone.</h1>
+      <p>Quick Sign walks every signer to each spot, collects the signatures in the order you set, and sends everyone the finished copy.</p>
+      <div class="cta">
+        <a class="btn y" href="https://michaelhomere-spec.github.io/Quiksign/">Open Quick Sign</a>
+        <a class="btn o" href="#how">See how it works</a>
+      </div>
+      <div class="note">Signers open a link in their browser. No app or account needed on their side.</div>
+    </div>
+    <div class="phone" aria-label="Quick Sign guided signing screen">
+      <div class="screen">
+        <div class="bar"><span>Cancel</span><b>Lease agreement.pdf</b><span>2 of 3</span></div>
+        <div class="prog"><i></i></div>
+        <div class="page">
+          <h4>Residential Lease Agreement</h4>
+          <div class="l" style="width:92%"></div><div class="l" style="width:86%"></div><div class="l" style="width:95%"></div><div class="l" style="width:70%"></div>
+          <div class="l" style="width:90%"></div><div class="l" style="width:82%"></div>
+          <div class="sig">Michael</div><div class="cap">Landlord signature</div>
+          <div class="l" style="width:88%;margin-top:14px"></div><div class="l" style="width:60%"></div>
+          <div class="sig todo">.</div><div class="flag">Sign here ›</div><div class="cap">Tenant signature</div>
+          <div class="l" style="width:40%;margin-top:14px"></div>
+        </div>
+        <div class="foot"><span class="g">Back</span><span>Next field</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Everything you need to get papers signed</h2>
+    <p class="lead">Built for leases, agreements and everyday forms. Open a PDF, place the fields, and send.</p>
+    <div class="grid" id="feat"></div>
+  </div>
+</section>
+
+<section class="how" id="how">
+  <div class="wrap">
+    <h2>Three steps from PDF to signed copy</h2>
+    <p class="lead">You send it once. Quick Sign handles the hand-off from one signer to the next.</p>
+    <div class="steps" id="steps"></div>
+  </div>
+</section>
+
+<section id="trust">
+  <div class="wrap two">
+    <div>
+      <h2>A clear record of every signature</h2>
+      <p class="lead">Every document sent out for signing comes back with a record of who signed and when, so you can show it whenever someone asks.</p>
+      <ul class="chk" id="chk"></ul>
+    </div>
+    <div class="seal" aria-label="Example audit certificate">
+      <h3><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>Audit certificate</h3>
+      <div class="row"><span>Document</span><span>Lease agreement.pdf</span></div>
+      <div class="row"><span>Signer 1</span><span>Signed Dec 12, 9:14 AM</span></div>
+      <div class="row"><span>Signer 2</span><span>Signed Dec 12, 4:02 PM</span></div>
+      <div class="row"><span>Copies sent</span><span>All signers</span></div>
+      <div class="row"><span>Tamper seal</span><span>Intact</span></div>
+      <div class="small">Sample record for illustration.</div>
+    </div>
+  </div>
+</section>
+
+<section class="end">
+  <div class="wrap">
+    <h2>Ready to send your next document?</h2>
+    <p>Open Quick Sign on your phone, add it to your home screen, and sign your first PDF in a minute.</p>
+    <div class="cta"><a class="btn y" href="https://michaelhomere-spec.github.io/Quiksign/">Open Quick Sign</a></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Quick Sign</span>
+    <span><a href="#features">Features</a> · <a href="#how">How it works</a> · <a href="https://michaelhomere-spec.github.io/Quiksign/">Open the app</a></span>
+  </div>
+</footer>
+
+<script>
+{
+  const I={
+    guide:'<path d="M5 12h12M13 6l6 6-6 6"/>',
+    pen:'<path d="M4 20c4-8 7-12 9-12 3 0-4 10 0 10 2 0 3-3 7-3"/>',
+    order:'<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M10 6h10M10 18h10"/>',
+    shield:'<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/>',
+    lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+    people:'<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5a3 3 0 010 6M21 20c0-2.6-1.6-4.8-4-5.6"/>',
+    msg:'<path d="M4 5h16v11H8l-4 4z"/>',
+    copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V4h12"/>',
+    up:'<path d="M12 16V4M6 10l6-6 6 6M4 20h16"/>',
+    stack:'<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+    cam:'<rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13.5" r="3.5"/><path d="M9 7l1.5-3h3L15 7"/>',
+    tpl:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'
+  };
+  const F=[
+    ['guide','Guided signing','Each signer is taken straight to every signature, initial and date spot, one after another.'],
+    ['pen','Type or draw','Draw a signature with your finger, or type your name and pick one of five handwriting styles.'],
+    ['order','Signing order','Set who signs first, second and third. The same PDF moves to the next person, so all signatures land on one copy.'],
+    ['shield','Tamper seal','When the last person signs, the finished PDF is sealed, so a change made afterwards can be spotted.'],
+    ['lock','Access codes','Ask a signer for a code before they can open the document.'],
+    ['people','In-person signing','Hand your phone to someone at the table and let them sign right there.'],
+    ['msg','Links by text','Send the signing link by text message too, once a texting service is connected in Settings.'],
+    ['copy','Copy-only recipients','Send the finished copy to people who need it but don\u2019t sign.'],
+    ['up','Signer uploads','Ask signers to attach files, like an ID or pay stub, while they sign.'],
+    ['stack','Bulk send','Send the same document to up to 25 people at once, each signing their own copy.'],
+    ['tpl','Templates','Save the documents you send often and reuse them with the fields already placed.'],
+    ['cam','Scan and convert','Scan paper with your camera or turn photos into a PDF, then sign it.']
+  ];
+  document.getElementById('feat').innerHTML=F.map(([i,t,d])=>`<div class="f"><div class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">${I[i]}</svg></div><h3>${t}</h3><p>${d}</p></div>`).join('');
+  const S=[
+    ['Open your PDF','Share a PDF to Quick Sign, open one from your phone, or scan a paper copy.'],
+    ['Place fields and send','Mark where each person signs, initials and dates, add their names in order, and send it from your own Gmail (a one-time setup in Settings).'],
+    ['Everyone gets the signed copy','Each signer is guided through their spots. When the last one finishes, all of you get the finished PDF.']
+  ];
+  document.getElementById('steps').innerHTML=S.map(([t,d],n)=>`<div class="st"><b>${n+1}</b><h3>${t}</h3><p>${d}</p></div>`).join('');
+  const C=['An audit certificate on every document sent out for signing','A tamper seal on the final PDF','One finished copy to each signer, no duplicates','Signing links that work for one signer, once, and expire after 30 days'];
+  document.getElementById('chk').innerHTML=C.map(c=>`<li>${c}</li>`).join('');
+}
+</script>
+</body>
+</html>
