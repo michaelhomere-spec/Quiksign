@@ -161,7 +161,15 @@
       <span></span>
     </header>
     <div class="name-wrap"><input id="sigName" type="text" placeholder="Name (e.g. Michael, Remi, Initials)" autocomplete="off"></div>
-    <p class="muted center">Sign with your finger in the box</p>
+    <div class="pad-mode" role="tablist" aria-label="How to make your signature">
+      <button id="padModeDraw" class="seg on" type="button" role="tab" aria-selected="true">Draw</button>
+      <button id="padModeType" class="seg" type="button" role="tab" aria-selected="false">Type it</button>
+    </div>
+    <div id="typePanel" class="type-panel" hidden>
+      <input id="typeName" type="text" placeholder="Type your name" autocomplete="name" aria-label="Your name, as you sign it">
+      <div id="typeFonts" class="type-fonts" role="radiogroup" aria-label="Signature style"></div>
+    </div>
+    <p id="padHint" class="muted center">Sign with your finger in the box</p>
     <div class="pad-wrap"><canvas id="pad"></canvas></div>
     <div class="row">
       <button id="padClear">Clear</button>

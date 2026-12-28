@@ -17,7 +17,7 @@ Quick Sign reads the field's **name** and its **rectangle** on the page.
 | Field name starts with | What Quick Sign puts there |
 | --- | --- |
 | `sig_` (or `signature_`) | the signer's saved signature |
-| `init_` (or `initial_`, `initials_`) | the signer's saved initials (drawn once, then reused) |
+| `init_` (or `initial_`, `initials_`) | the signer's saved initials (drawn or typed once, then reused) |
 | `date_` | today's date, as `MM/DD/YYYY` |
 | `text_` | words the signer types (a name, an address) |
 | `check_` (or `checkbox_`) | an X in the box |
@@ -263,7 +263,8 @@ What happens:
    `Please sign: Second Amendment`, a **Review and sign** link, and the PDF
    attached to read. The link opens Quick Sign in her browser (phone or
    computer; no app, no account), on her fields only. She draws her signature
-   once, fills each field and taps **✓ Finish**.
+   once (or taps **Type it**: her name is already filled in, and she picks one
+   of five handwriting styles), fills each field and taps **✓ Finish**.
 4. The next signer gets their own link with the PDF as it now stands, and so
    on.
 5. After the last signer, the finished PDF (every signature in one file, named
