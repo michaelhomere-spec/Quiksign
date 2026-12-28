@@ -953,7 +953,7 @@
   const saveDetail = (k, v) => { if (!k || !v || inPerson) return; const d = readJSON(DETAILS_KEY, {}) || {}; d[k] = String(v).slice(0, 200); writeJSON(DETAILS_KEY, d); };
   // A signing date on a signing link is the day they sign, on Google's clock, and is locked
   // unless the sender made it editable (v16).
-  const isLockedDate = (f) => f.kind === 'date' && !!docSign && !f.ed;
+  const isLockedDate = (f) => f.kind === 'date' && !!docSign && !f.ed && !docSign.dateEditable;
   const fmtDay = (ms) => { const d = new Date(ms); const a = String(d.getMonth() + 1).padStart(2, '0'), b = String(d.getDate()).padStart(2, '0');
     return lang() === 'en' ? `${a}/${b}/${d.getFullYear()}` : `${b}/${a}/${d.getFullYear()}`; };
   const signingDate = () => fmtDay(docSign && docSign.now ? docSign.now + Math.max(0, Date.now() - (docSign.nowAt || Date.now())) : Date.now());
@@ -3551,7 +3551,9 @@
       // v16: the device key from the email code, checkbox groups, where to go after, whether the
       // turn can be passed on, the language, and Google's clock for the signing date.
       vt, groups: Array.isArray(j.groups) ? j.groups.slice(0, 30) : [], redirect: j.redirect || null, reassign: j.reassign === true,
-      lang: String(j.lang || ''), now: Number(j.now) || 0, nowAt: Date.now() };
+      lang: String(j.lang || ''), now: Number(j.now) || 0, nowAt: Date.now(),
+      // v17: the sender let this signer change their date fields (editableDates).
+      dateEditable: j.dateEditable === true };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (needsConsent() && !(await askConsent())) return;
     if (!guide) toast(tw('nothingMarked', { by: meta.by, title: meta.title }), 10000);

@@ -95,7 +95,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 16;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28), 15 = old records removed on the 12-hour timer too (2026-12-28), 16 = the free SignWell features: field rules, groups, checks, expiry, redirect, pass a turn, email code, public links, logo and reply-to, Spanish and Portuguese (2026-12-28)
+const VERSION = 17;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28), 15 = old records removed on the 12-hour timer too (2026-12-28), 16 = the free SignWell features: field rules, groups, checks, expiry, redirect, pass a turn, email code, public links, logo and reply-to, Spanish and Portuguese (2026-12-28), 17 = editableDates: chosen signers may change their date fields (2026-12-28)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -521,7 +521,7 @@ const signLink_ = function (d) { return APP_URL + '#sign=' + d.base + '~' + d.ke
 const MAX_EXPIRY_DAYS = 30;
 // The request options a route and a public link share (v16).
 function applyOptions_(d, o) {
-  ['rd', 'ra', 'ln', 'lg', 'rt'].forEach(function (k) { if (o[k] != null) d[k] = o[k]; });
+  ['rd', 'ra', 'ln', 'lg', 'rt', 'ed'].forEach(function (k) { if (o[k] != null) d[k] = o[k]; });
   if (o.g && o.g.length) d.g = o.g;
   if (o.xd) { d.xd = o.xd; d.exp = Date.now() + o.xd * 86400000; }
 }
@@ -550,7 +550,19 @@ function requestOptions_(body) {
   const rt = String(body.replyTo || '').trim() || b.replyTo;
   if (rt) { if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(rt)) throw new Error('replyTo is not an email address'); o.rt = rt; }
   o.g = groupList_(body.groups);
+  // Signers whose date fields (tags or placed) they may change (v17); everyone else's date is
+  // the day they sign and is locked. Keys are checked against the signers by the caller.
+  if (body.editableDates != null) {
+    if (!Array.isArray(body.editableDates) || body.editableDates.length > MAX_SIGNERS) throw new Error('editableDates is a list of signer keys');
+    const keys = body.editableDates.map(function (k) { return String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24); });
+    if (keys.some(function (k) { return !k; })) throw new Error('editableDates is a list of signer keys, e.g. ["signer2"]');
+    if (keys.length) o.ed = keys.filter(function (k, i) { return keys.indexOf(k) === i; });
+  }
   return o;
+}
+// Every key in editableDates must be one of the request's signers.
+function checkEditableDates_(o, keys) {
+  (o.ed || []).forEach(function (k) { if (keys.indexOf(k) < 0) throw new Error('editableDates names no signer with the key ' + k + ' (the keys are ' + keys.join(', ') + ')'); });
 }
 // Expired: past the sender's date (v16), or 30 days since the link was sent.
 function expired_(d) { return d.exp ? Date.now() > d.exp : Date.now() - d.sentAt > ROUTE_DAYS * 86400000; }
@@ -950,6 +962,7 @@ function route_(body) {
     const cb = body.callback && /^https:\/\/[^\s]+$/.test(String(body.callback.url || '')) ?
       { url: String(body.callback.url).slice(0, 300), secret: String(body.callback.secret || '').slice(0, 200), tag: String(body.callback.tag || '').slice(0, 100) } : null;
     const opts = requestOptions_(body);
+    checkEditableDates_(opts, next.map(function (x) { return x.key; }));
     const fields = fieldList_(body.fields, next.length, opts.g);
     const d = {
       ref: newKey_().slice(0, 24), o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
@@ -1026,6 +1039,7 @@ function signerGet_(key, p) {
     redirect: d.rd ? { done: d.rd.d || '', declined: d.rd.x || '' } : null,
     reassign: !!d.ra,
     lang: langOf_(d),
+    dateEditable: (d.ed || []).indexOf(d.s[d.i].key) >= 0, // v17: this signer may change their dates
     now: Date.now(),                // for a signing date the device's clock cannot change
     expires: d.exp || (d.sentAt + ROUTE_DAYS * 86400000),
     test: !!d.t,                    // a test document (v13)
@@ -1569,6 +1583,7 @@ function publish_(body) {
       return x;
     }) : [];
     const opts = requestOptions_(body);
+    checkEditableDates_(opts, [String(first.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) || 'signer1'].concat(rest.map(function (x) { return x.key; })));
     const fields = fieldList_(body.fields, rest.length + 1, opts.g);
     const bytes = pdfBytes_(body.pdf);
     const owner = String(Session.getEffectiveUser().getEmail() || '');
