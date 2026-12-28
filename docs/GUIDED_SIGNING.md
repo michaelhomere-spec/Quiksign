@@ -626,6 +626,10 @@ it. Nothing here costs anything: the email code goes by email, never by text.
   The certificate stays English.
 - `logo` (an https picture) and `replyTo`: on every email of this request. Set
   once for every request with `brand` (below), or per request here.
+- `editableDates` (v17): signer keys, e.g. `["signer2"]`, whose date fields, from
+  tags (`{{d:2}}`) or placed fields, they may change. Every other signer's date is
+  the day they sign and is locked. A key that is not one of the request's signers
+  is refused. `sget` tells the signer's page as `dateEditable`.
 - `verify: "email"` on a signer: before the document opens, a 6-digit code is
   emailed to them (it works 10 minutes, 5 tries, at most 5 codes an hour). The
   `sent` callback, the route answer and `link` say `needsEmailCode: true`.
