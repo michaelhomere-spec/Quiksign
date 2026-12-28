@@ -286,6 +286,10 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .gfield.current .gtag { background: #f59e0b; }
 .gfield.skipped { opacity: .55; }
 .gfield.done { display: none; }
+.gfield.settled { opacity: .45; }
+/* A signing date the signer cannot change (v16): no handles, not moved. */
+.item.locked .h { display: none !important; }
+.item.locked { cursor: default; }
 @keyframes gpulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, .55); } 50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); } }
 .guidebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; background: #fff; border-top: 1px solid #e2e8f0;
   padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); box-shadow: 0 -4px 16px rgba(15, 23, 42, .08); }
@@ -349,6 +353,8 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 .route-sheet .route-inperson { align-self: flex-start; text-align: left; }
 /* Signer uploads (2026-12-26) */
 .sign-banner { flex-wrap: wrap; }
+/* The words on their own line, the buttons under them (v16: four buttons in Spanish squeezed the words into a column). */
+.sign-banner .sign-banner-text { flex-basis: 100%; }
 .sign-files { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .sign-ask { margin: 2px 0; color: #78350f; overflow-wrap: anywhere; }
 .sign-file { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #fff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 0 0 0 8px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
@@ -380,3 +386,14 @@ svg:not(.ink) { width: 22px; height: 22px; fill: none; stroke: currentColor; str
 /* A test document and the agreement to sign electronically (v13, 2026-12-28). */
 .test-pill { background: #b91c1c; color: #fff; font-weight: 700; font-size: 12px; letter-spacing: 1px; padding: 2px 8px; border-radius: 999px; }
 .consent-text { line-height: 1.5; margin: 6px 0; color: #334155; }
+
+/* v16: the send sheet's more options, a public link, Settings cards. */
+.route-sheet .route-more { margin: 0 0 12px; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; }
+.route-sheet .route-more summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #1d4ed8; padding: 4px 0; }
+.route-sheet .route-more[open] summary { margin-bottom: 8px; }
+.route-sheet .route-row select { font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; min-width: 0; background: #fff; }
+.route-sheet .route-tick { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 10px; font-size: 14px; color: #1f2937; }
+.route-sheet .route-tick input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; }
+.public-link-text { word-break: break-all; font-size: 14px; background: #f1f5f9; border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; user-select: all; }
+.pub-row { border-top: 1px solid #e2e8f0; padding: 8px 0 0; margin: 8px 0 0; }
+.set-input { font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; width: 100%; box-sizing: border-box; margin: 0 0 8px; }

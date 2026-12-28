@@ -154,7 +154,7 @@
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir, field: it.field, who: it.who });
+  const serial = (it) => ({ page: it.page, type: it.type, sigId: it.sigId, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, ratio: it.ratio, text: it.text, fs: it.fs, kind: it.kind, color: it.color, dir: it.dir, field: it.field, who: it.who, locked: it.locked });
   let saveTimer = null;
   const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); };
   async function saveNow(extra) {
@@ -934,6 +934,29 @@
   // In person (2026-12-26): someone signs on this phone; their fields are the guided ones.
   let inPerson = null; // { key, name, sigs: [signatures drawn for this document only] }
   const guideWho = () => (docSign ? docSign.who : inPerson ? inPerson.key : '');
+  // The signer's screens in their language (v16): the sender's choice, else the phone's if it is
+  // Spanish or Portuguese, else English. The sender's own screens stay in English.
+  const R = window.QSRules;
+  let linkLang = null; // set while a signing or public link is being opened
+  const lang = () => (docSign || linkLang !== null) ? R.pickLang(docSign ? docSign.lang : linkLang, navigator.language) : 'en';
+  const tw = (key, vars) => R.word(lang(), key, vars);
+  // A signer's own details, kept on this phone only, for boxes that ask for them (v16 autofill).
+  const DETAILS_KEY = 'qs.myDetails';
+  const myDetail = (k) => {
+    if (!k) return '';
+    if (inPerson) return k === 'name' ? inPerson.name || '' : ''; // someone else signing on this phone
+    const d = readJSON(DETAILS_KEY, {}) || {};
+    if (k === 'name') return (docSign && docSign.name) || d.name || readJSON('qs.myName', '') || '';
+    if (k === 'email') return (docSign && docSign.email) || d.email || '';
+    return d[k] || '';
+  };
+  const saveDetail = (k, v) => { if (!k || !v || inPerson) return; const d = readJSON(DETAILS_KEY, {}) || {}; d[k] = String(v).slice(0, 200); writeJSON(DETAILS_KEY, d); };
+  // A signing date on a signing link is the day they sign, on Google's clock, and is locked
+  // unless the sender made it editable (v16).
+  const isLockedDate = (f) => f.kind === 'date' && !!docSign && !f.ed;
+  const fmtDay = (ms) => { const d = new Date(ms); const a = String(d.getMonth() + 1).padStart(2, '0'), b = String(d.getDate()).padStart(2, '0');
+    return lang() === 'en' ? `${a}/${b}/${d.getFullYear()}` : `${b}/${a}/${d.getFullYear()}`; };
+  const signingDate = () => fmtDay(docSign && docSign.now ? docSign.now + Math.max(0, Date.now() - (docSign.nowAt || Date.now())) : Date.now());
   const guideKind = (name) => { const f = fieldOf(name); return f && f.who === guideWho() ? f.kind : null; };
   let otherFields = [];     // fields for other signers, in reading order
   const GUIDE_WORDS = { sig: ['Signature', 'Sign'], init: ['Initials', 'Initial'], date: ['Date', 'Date'], text: ['Text', 'Type'], check: ['Checkbox', 'Check'], choice: ['Choice', 'Pick'] };
@@ -964,7 +987,7 @@
         const kind = a.checkBox ? 'check' : (a.fieldType === 'Ch' && fo.kind === 'text') ? 'choice' : fo.kind;
         const options = Array.isArray(a.options) ? a.options.map((o) => String(o.displayValue || o.exportValue || '')).filter(Boolean) : [];
         out.push({ key: `${a.fieldName}@${pi}:${n}`, name: a.fieldName, kind, who: fo.who, page: pi, prefilled: !!prefilled, options,
-          optional: !!(fo.tag && fo.tag.optional), label: fo.tag ? fo.tag.label : '', tagged: !!fo.tag,
+          optional: !!(fo.tag && fo.tag.optional), label: fo.tag ? fo.tag.label : '', tagged: !!fo.tag, af: R.guessAutofill(fo.tag ? fo.tag.label : ''),
           x: L / vp.width, y: T / vp.height, w: W / vp.width, h: H / vp.height });
         if (fo.tag) seenTags.push({ page: pi, x: L / vp.width, y: T / vp.height, w: W / vp.width, h: H / vp.height });
       });
@@ -992,7 +1015,7 @@
           // A field named with the same tag at that spot is the same thing.
           if (seenTags.some((f) => f.page === pi && Math.abs(f.x - L) < 0.03 && Math.abs(f.y - T) < 0.06)) continue;
           out.push({ key: `tag:${m[0]}@${pi}:${n}:${m.index}`, name: '', kind: tg.kind, who: 'signer' + tg.n, page: pi, prefilled: false, options: [],
-            optional: tg.optional, label: tg.label, tagged: true, x: clamp(L, 0, 1), y: clamp(T, 0, 1), w: Math.min(W, 1), h: Math.min(H, 1) });
+            optional: tg.optional, label: tg.label, tagged: true, af: R.guessAutofill(tg.label), x: clamp(L, 0, 1), y: clamp(T, 0, 1), w: Math.min(W, 1), h: Math.min(H, 1) });
         }
       });
     }
@@ -1007,6 +1030,9 @@
       out.push({ key: `pos:${n}`, name: '', kind, who: 'signer' + Number(f.s), page: pi, prefilled: false,
         options: Array.isArray(f.n) ? f.n.map(String) : [], optional: !!f.o, label: String(f.l || ''), tagged: false, placed: true,
         value: f.v === true || typeof f.v === 'string' ? f.v : null,
+        // v16: an id, show-if and required-if rules, a checkbox group, a check on what is
+        // typed, autofill, and a date the signer may change.
+        id: String(f.id || ''), sh: f.sh || null, rq: f.rq || null, gr: String(f.gr || ''), va: f.va || null, af: String(f.af || '') || R.guessAutofill(f.l), ed: !!f.ed,
         x: clamp(Number(f.x) / pg.w, 0, 1), y: clamp(Number(f.y) / pg.h, 0, 1), w: Math.min(W, 1), h: Math.min(H, 1) });
     });
     // Dropbox Sign counts signers from 0 when a document uses signer0.
@@ -1028,6 +1054,34 @@
     });
   }
 
+  // What a field holds now, and which fields show under the sender's rules (v16).
+  const fieldText = (f) => { const it = items.find((x) => x.field === f.key); return it ? String(it.text || '') : ''; };
+  let shownMap = new Map();
+  const isShown = (f) => shownMap.get(f) !== false;
+  const byFieldId = (id) => guide && guide.fields.find((x) => x.id === id);
+  const valueOf = (id) => { const t = byFieldId(id); return t && isShown(t) ? { done: fieldDone(t), text: fieldText(t) } : { done: false, text: '' }; };
+  const groupOf = (f) => f.gr && docSign && Array.isArray(docSign.groups) ? docSign.groups.find((g) => g.i === f.gr) : null;
+  const groupCount = (g) => (guide ? guide.fields.filter((x) => x.gr === g.i && isShown(x) && fieldDone(x)).length : 0);
+  // A checkbox of a group that has what it needs asks nothing more.
+  const groupSettled = (f) => { const g = groupOf(f); if (!g) return false; const c = groupCount(g); return c >= Math.max(1, Number(g.mn) || 0) || c >= (Number(g.mx) || 1); };
+  const fieldOk = (f) => !isShown(f) || fieldDone(f) || (!fieldDone(f) && groupSettled(f));
+  function applyRules() {
+    if (!guide) return;
+    shownMap = R.visibility(guide.fields, (f) => ({ done: fieldDone(f), text: fieldText(f) }));
+    let dropped = false;
+    guide.fields.forEach((f) => {
+      const on = isShown(f);
+      if (f.el) f.el.hidden = !on;
+      // A field a rule hides is empty: what was put in it comes out, so the copy never carries it.
+      if (!on) items.filter((x) => x.field === f.key).forEach((x) => { x.el.remove(); items = items.filter((y) => y !== x); dropped = true; });
+    });
+    if (dropped) { shownMap = R.visibility(guide.fields, (f) => ({ done: fieldDone(f), text: fieldText(f) })); scheduleSave(); }
+  }
+  const groupWords = (g) => {
+    const label = g.l || tw('choices'), mn = Number(g.mn) || 0, mx = Number(g.mx) || 1;
+    return mx === 1 ? tw('groupOne', { label }) : mn === 0 ? tw('groupUpTo', { label, max: mx }) : mn === mx ? tw('groupExactly', { label, n: mn }) : tw('groupRange', { label, min: mn, max: mx });
+  };
+
   async function setupGuide() {
     endGuide(true);
     const all = await findGuideFields();
@@ -1046,9 +1100,9 @@
       // A div acting as a button: its tag sits above it, wider than a small initials box.
       const node = el('div', 'gfield ' + f.kind);
       node.setAttribute('role', 'button'); node.tabIndex = 0;
-      node.setAttribute('aria-label', GUIDE_WORDS[f.kind][0] + ' here');
+      node.setAttribute('aria-label', tw('here', { kind: tw('k_' + f.kind) }));
       node.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); node.onclick(e); } };
-      node.append(el('span', 'gtag', GUIDE_WORDS[f.kind][1]));
+      node.append(el('span', 'gtag', tw('t_' + f.kind)));
       node.style.left = f.x * 100 + '%'; node.style.top = f.y * 100 + '%';
       node.style.width = f.w * 100 + '%'; node.style.height = f.h * 100 + '%';
       node.onclick = (e) => { e.stopPropagation(); guide.active = true; guide.cur = guide.fields.indexOf(f); fillCurrent(); };
@@ -1061,7 +1115,16 @@
       if (f.kind === 'check' && f.value === true) fieldItem(f, 'X');
       else if ((f.kind === 'text' || f.kind === 'choice') && typeof f.value === 'string' && f.value) fieldItem(f, f.value);
     }
-    const left = fields.filter((f) => !fieldDone(f)).length;
+    // A box asking for the signer's name, email or phone starts with what is known (v16), and a
+    // signing date on a link fills itself with the day they sign; both before anything is asked.
+    for (const f of fields) {
+      if (fieldDone(f)) continue;
+      if (isLockedDate(f)) { fieldItem(f, signingDate(), { locked: true }); continue; }
+      if (f.kind === 'text' && f.af) { const v = myDetail(f.af); if (v) fieldItem(f, v); }
+    }
+    applyRules();
+    select(null);
+    const left = fields.filter((f) => !fieldOk(f)).length;
     refreshGuide();
     if (left) { guide.active = true; goField(nextOpen(-1), false); }
   }
@@ -1153,7 +1216,8 @@
   function refreshCompleteBtn() {
     const on = !!(docInbox || docSign || sendable()) && !inPerson;
     $('edComplete').hidden = !on; $('edSpacer').hidden = on;
-    $('edComplete').textContent = docSign ? '✓ Finish' : docInbox ? '✓ Complete' : '✉ Send';
+    $('edComplete').textContent = docSign ? tw('finish') : docInbox ? '✓ Complete' : '✉ Send';
+    $('edBack').textContent = docSign ? tw('close') : '‹ Close';
   }
   // The people with fields of their own here, in the order the email lists them (then the
   // order their fields appear), each with an address if one is known.
@@ -1216,7 +1280,7 @@
     for (let k = 1; k <= n; k++) {
       const i = (from + k + n) % n;
       const f = guide.fields[i];
-      if (!fieldDone(f) && !f.skipped) return i;
+      if (!fieldOk(f) && !f.skipped) return i;
     }
     return -1;
   }
@@ -1235,11 +1299,14 @@
 
   function refreshGuide() {
     if (!guide) { refreshGuidePill(); return; }
-    const total = guide.fields.length;
-    const done = guide.fields.filter(fieldDone).length;
+    applyRules();
+    const live = guide.fields.filter(isShown);
+    const total = live.length;
+    const done = live.filter(fieldOk).length;
     guide.fields.forEach((f, i) => {
       if (!f.el) return;
       f.el.classList.toggle('done', fieldDone(f));
+      f.el.classList.toggle('settled', !fieldDone(f) && groupSettled(f));
       f.el.classList.toggle('current', guide.active && i === guide.cur);
       f.el.classList.toggle('skipped', !!f.skipped && !fieldDone(f));
     });
@@ -1250,44 +1317,72 @@
     const f = guide.fields[guide.cur];
     const allDone = done === total;
     $('guideProgress').style.width = (total ? done / total * 100 : 0) + '%';
-    $('guideFill').hidden = !f || fieldDone(f);
+    $('guideFill').hidden = !f || fieldDone(f) || !isShown(f);
     $('guideSkip').hidden = !f || fieldDone(f);
+    $('guideSkip').textContent = tw('skip');
     $('guideFinish').hidden = !(allDone || guide.cur < 0);
     if (allDone) {
-      $('guideStep').textContent = `All ${total} field${total === 1 ? '' : 's'} done`;
-      $('guideHint').textContent = inPerson ? `Tap Done to hand the phone back.` : docSign ? 'Tap Finish to send it back.' : docInbox ? (signersToAsk().length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : sendable() ? 'Tap Send to send it to the signers.' : 'Tap Save to make the signed PDF.';
+      $('guideStep').textContent = docSign ? tw('allDone', { n: total }) : `All ${total} field${total === 1 ? '' : 's'} done`;
+      $('guideHint').textContent = inPerson ? `Tap Done to hand the phone back.` : docSign ? tw('tapFinish') : docInbox ? (signersToAsk().length ? 'Tap Complete to send it to the next signer.' : 'Tap Complete to send the signed copy back.') : sendable() ? 'Tap Send to send it to the signers.' : 'Tap Save to make the signed PDF.';
     } else if (guide.cur < 0) {
-      const skipped = guide.fields.filter((x) => x.skipped && !fieldDone(x)).length;
-      $('guideStep').textContent = `${done} of ${total} done`;
-      $('guideHint').textContent = skipped ? `${skipped} skipped. Tap a yellow box to fill it.` : '';
+      const skipped = guide.fields.filter((x) => x.skipped && !fieldOk(x)).length;
+      $('guideStep').textContent = tw('doneOf', { d: done, n: total });
+      $('guideHint').textContent = skipped ? tw('skippedHint', { n: skipped }) : '';
     } else {
-      const words = (f.label && f.kind !== 'sig' && f.kind !== 'init') ? f.label : GUIDE_WORDS[f.kind][0];
-      $('guideStep').textContent = `${words}${f.optional ? ' (optional)' : ''} · ${guide.cur + 1} of ${total}`;
-      $('guideHint').textContent = f.kind === 'date' ? `Fills today's date (${today()}).` : f.kind === 'text' ? 'Tap to type it in.'
-        : f.kind === 'check' ? 'Tap to put a check in the box.' : f.kind === 'choice' ? 'Tap to pick one.' : 'Tap the yellow box or the button.';
-      $('guideFill').textContent = { sig: '✍️ Sign here', init: '✍️ Initial here', date: '📅 Add date', text: '⌨️ Type here', check: '☑ Check', choice: '▾ Choose' }[f.kind];
+      const words = (f.label && f.kind !== 'sig' && f.kind !== 'init') ? f.label : tw('k_' + f.kind);
+      const need = !f.optional || (f.rq && R.ruleMet(f.rq, valueOf));
+      const g = groupOf(f);
+      $('guideStep').textContent = `${words}${need || g ? '' : ' ' + tw('optional')} · ${tw('nOf', { i: live.indexOf(f) + 1, n: total })}`;
+      $('guideHint').textContent = g ? groupWords(g) : f.kind === 'date' ? (isLockedDate(f) ? tw('hintDateLocked', { d: signingDate() }) : tw('hintDate', { d: today() })) : f.kind === 'text' ? tw('hintText')
+        : f.kind === 'check' ? tw('hintCheck') : f.kind === 'choice' ? tw('hintChoice') : tw('hintSig');
+      $('guideFill').textContent = tw('f_' + f.kind);
     }
-    $('guideFinish').textContent = inPerson ? '✓ Done, hand it back' : docSign ? '✓ Finish' : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
+    $('guideFinish').textContent = inPerson ? '✓ Done, hand it back' : docSign ? tw('finish') : docInbox ? '✓ Complete' : sendable() ? '✉ Send' : '⬇ Save PDF';
   }
 
   // Shown while not guiding and fields are left: one tap goes back to the next one.
   function refreshGuidePill() {
     const pill = $('guidePill');
     if (!guide || guide.active) { pill.hidden = true; return; }
-    const left = guide.fields.filter((f) => !fieldDone(f)).length;
+    const left = guide.fields.filter((f) => !fieldOk(f)).length;
     pill.hidden = !left;
-    pill.textContent = `${left} field${left === 1 ? '' : 's'} left · Continue ›`;
+    pill.textContent = docSign ? tw('left', { n: left }) : `${left} field${left === 1 ? '' : 's'} left · Continue ›`;
   }
 
   async function fillCurrent() {
     if (!guide || guide.cur < 0) return;
     if (needsConsent() && !(await askConsent())) return;
     const f = guide.fields[guide.cur];
+    if (!isShown(f)) { goField(nextOpen(guide.cur)); return; }
+    // A checked box is unchecked by tapping it again (v16).
+    if (f.kind === 'check' && fieldDone(f)) {
+      items.filter((x) => x.field === f.key).forEach((x) => removeItem(x));
+      refreshGuide();
+      return;
+    }
     if (fieldDone(f)) { goField(nextOpen(guide.cur)); return; }
-    if (f.kind === 'date' || f.kind === 'check') { fillField(f, null); return; }
+    if (f.kind === 'check') {
+      // A group: picking one of a pick-one group takes the other out; past its most, refused.
+      const g = groupOf(f);
+      if (g) {
+        const mx = Number(g.mx) || 1;
+        const ticked = guide.fields.filter((x) => x.gr === g.i && x !== f && isShown(x) && fieldDone(x));
+        if (mx === 1) ticked.forEach((x) => items.filter((y) => y.field === x.key).forEach((y) => removeItem(y)));
+        else if (ticked.length >= mx) { toast(tw('groupMax', { label: g.l || tw('choices'), max: mx }), 5000); return; }
+      }
+      fillField(f, null);
+      return;
+    }
+    if (f.kind === 'date') { fillField(f, null); return; }
     if (f.kind === 'text') {
-      const t = prompt(f.label || 'Type it in:', '');
-      if (t === null || !t.trim()) return;
+      let t = myDetail(f.af) || '', problem = '';
+      for (;;) {
+        t = prompt((problem ? problem + '\n' : '') + (f.label || tw('typeIt')), t);
+        if (t === null || !t.trim()) return;
+        problem = R.check(f.va, t, lang());
+        if (!problem) break;
+      }
+      if (f.af) saveDetail(f.af, t.trim());
       fillField(f, null, t.trim());
       return;
     }
@@ -1307,7 +1402,7 @@
     if (!s) {
       guideWaiting = f;
       toast(inPerson ? `${inPerson.name}: draw your ${f.kind === 'init' ? 'initials' : 'signature'}. It is used on this document only, not kept on this phone.`
-        : f.kind === 'init' ? 'Draw your initials once. Quick Sign keeps them for next time.' : 'Draw your signature once. Quick Sign keeps it for next time.', 5000);
+        : tw(f.kind === 'init' ? 'drawInit' : 'drawSig'), 5000);
       openPad(null, 'editor', null, f.kind === 'init' ? 'initials' : 'signature');
       return;
     }
@@ -1316,7 +1411,7 @@
 
   // The item that fills a check, date, text or choice field: an X in the middle of a box, or
   // words on the field's line.
-  function fieldItem(f, text) {
+  function fieldItem(f, text, extra) {
     const pg = pages[f.page];
     const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
     if (f.kind === 'check') {
@@ -1327,14 +1422,20 @@
     }
     const size = clamp(H * 0.7, 7, 14);
     const T = f.y * pg.h + Math.max(0, (H - size * 1.2) / 2);
-    addItem({ page: f.page, type: 'text', text: String(text || ''), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key });
+    addItem({ page: f.page, type: 'text', text: String(text || ''), fs: size / pg.w, x: clamp(f.x + 2 / pg.w, 0, 1), y: clamp(T / pg.h, 0, 1), field: f.key, ...(extra || {}) });
   }
+  // Boxes with the same label (or the same form field) fill together (v16).
+  const sameBox = (a, b) => a !== b && a.kind === b.kind && ((a.label && b.label && a.label.trim().toLowerCase() === b.label.trim().toLowerCase()) || (a.name && a.name === b.name));
   async function fillField(f, s, value) {
     if (!guide || !pages[f.page]) return;
     const pg = pages[f.page];
     const W = f.w * pg.w, H = f.h * pg.h; // field size in page points
     if (f.kind === 'check') fieldItem(f, 'X');
-    else if (f.kind === 'date' || f.kind === 'text' || f.kind === 'choice') fieldItem(f, f.kind === 'date' ? today() : String(value || ''));
+    else if (f.kind === 'date') fieldItem(f, isLockedDate(f) ? signingDate() : today(), isLockedDate(f) ? { locked: true } : null);
+    else if (f.kind === 'text' || f.kind === 'choice') {
+      fieldItem(f, String(value || ''));
+      guide.fields.filter((x) => sameBox(x, f) && isShown(x) && !fieldDone(x)).forEach((x) => fieldItem(x, String(value || '')));
+    }
     else {
       const img = await loadImg(s.src);
       const ratio = img.height / img.width;
@@ -1349,6 +1450,7 @@
     }
     select(null);
     guide.active = true;
+    applyRules(); // a rule may show a field this one controls
     const next = nextOpen(guide.fields.indexOf(f));
     refreshGuide();
     setTimeout(() => goField(next), 350);
@@ -1357,17 +1459,17 @@
   // A dropdown's choices, as buttons; a dropdown with none listed asks for the words.
   function pickOption(f) {
     if (!f.options || !f.options.length) {
-      const t = prompt(f.label || 'Type your choice:', '');
+      const t = prompt(f.label || tw('typeChoice'), '');
       return Promise.resolve(t && t.trim() ? t.trim() : null);
     }
     return new Promise((resolve) => {
       const wrap = el('div', 'sheet route-sheet');
       const cardEl = el('div', 'sheet-card');
       const done = (v) => { wrap.remove(); resolve(v); };
-      cardEl.append(el('p', null, f.label || 'Pick one'));
+      cardEl.append(el('p', null, f.label || tw('pickOne')));
       const col = el('div', 'col');
       f.options.slice(0, 30).forEach((o) => col.append(btn(o, () => done(o), 'big option-btn')));
-      col.append(btn('Cancel', () => done(null), 'ghost'));
+      col.append(btn(tw('cancel'), () => done(null), 'ghost'));
       cardEl.append(col); wrap.append(cardEl);
       wrap.onclick = (e) => { if (e.target === wrap) done(null); };
       document.body.append(wrap);
@@ -1487,7 +1589,7 @@
 
   function addItem(props, isNew = true) {
     const it = { ...props, id: nextId++ };
-    const node = el('div', 'item ' + it.type + (it.kind && it.type !== 'slot' ? ' ' + it.kind : ''));
+    const node = el('div', 'item ' + it.type + (it.kind && it.type !== 'slot' ? ' ' + it.kind : '') + (it.locked ? ' locked' : ''));
     if (it.type === 'sig') { const im = el('img'); im.src = it.src; im.alt = ''; node.append(im); }
     else if (it.type === 'slot') node.append(el('span', 'slot-tag'));
     else if (it.type === 'box') {
@@ -1541,6 +1643,7 @@
   }
 
   function editItem(it) {
+    if (it.locked) { toast(tw('dateLocked'), 4000); return; }
     if (it.type === 'slot') { toast(`${slotName(it.who)} signs here. Drag it to move it, ⤡ to resize, × to remove it.`, 4000); return; }
     if (it.type === 'text') editText(it);
     else if (it.type === 'box' || it.type === 'stamp') openItemOptions(it);
@@ -1568,6 +1671,7 @@
   }
 
   function bindDrag(it, del, rs) {
+    if (it.locked) { it.el.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); toast(tw('dateLocked'), 4000); }); return; }
     del.addEventListener('pointerdown', (e) => { e.stopPropagation(); removeItem(it); });
 
     // move
@@ -2127,6 +2231,7 @@
         if (!pick) return;
         if (pick.inPerson) { startInPerson(pick.inPerson); return; }
         if (pick.bulk) { await sendBulk(pick, inbox, sentAt); return; }
+        if (pick.publicLink) { await makePublicLink(pick); return; }
         route = pick.next.length ? pick : null;
         if (!route && !inbox) return;
       } else if (!sentAt && !confirm(`Send the signed PDF back to ${shortFrom(inbox.from)}?`)) return;
@@ -2140,7 +2245,7 @@
         if (sealIt) { try { out = await prepareSeal(out); } catch (e) { sealIt = false; console.warn('Quick Sign: no seal slot', e); } }
       }
       const body = route
-        ? { action: 'route', inPerson: await inPersonDoneNow(), id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map(({ key: k, name, email, phone, code, ask }) => ({ key: k, name, email, ...(phone ? { phone } : {}), ...(code ? { code } : {}), ...(ask ? { ask } : {}) })), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...(await clientInfo()) }
+        ? { action: 'route', inPerson: await inPersonDoneNow(), id: inbox ? inbox.id : '', title: fileName, url: getInbox().url, by: route.by, name: baseName() + '-signed.pdf', pdf: toB64(out), key, next: route.next.map((x) => routeNext(x, route.opts)), ...(route.cc && route.cc.length ? { cc: route.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, inbox && inbox.subject)) || null, ...routeOptsBody(route.opts), ...(await clientInfo()) }
         : { action: 'complete', id: inbox.id, name: baseName() + '-signed.pdf', pdf: toB64(out), key, ...(sealIt ? { seal: true } : {}), inPerson: await inPersonDoneNow() };
       let ref = '', upOld = false;
       try {
@@ -2148,6 +2253,8 @@
         to = j.to || to; ref = j.ref || '';
         // A script from before uploads keeps no ask: say so rather than let it vanish.
         if (route && !j.up && route.next.some((x) => x.ask)) upOld = true;
+        // A script from before v16 ignores the new options: say so rather than let them vanish.
+        if (route && usesV16(route.opts) && j.needsEmailCode === undefined) upOld = true;
       } catch (e) {
         // An older script cannot send to other signers: nothing went, and Settings says how.
         if (route && /unknown action/i.test(String(e.message))) {
@@ -2164,7 +2271,7 @@
       if (route) {
         await saveNow({ completed: Date.now(), exported: Date.now(), routed: { to: route.next.map((x) => x.name), at: Date.now(), ref, title: inbox ? itemTitle(inbox) : baseName() } });
         const rest = route.next.length > 1 ? ` then ${route.next.slice(1).map((x) => x.name).join(', ')}` : '';
-        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.') + (upOld ? ' Your Gmail script is older, so they will not be asked to attach files: paste the latest script (Settings → Gmail Inbox) for that.' : ''), upOld ? 14000 : 8000);
+        busy(''); toast(`Sent to ${route.next[0].name}${rest}. When everyone has signed, ` + (inbox ? `the signed copy goes back to ${shortFrom(inbox.from)} on the same email.` : 'you and each signer get the signed copy by email.') + (upOld ? ' Your Gmail script is older, so some of what you chose (attached files, the email code, how long it works, language, passing it on) does not apply: paste the latest script (Settings → Gmail Inbox) for that.' : ''), upOld ? 14000 : 8000);
         closeEditor();
         return;
       }
@@ -2186,7 +2293,50 @@
   // The copies are kept on this document as one group, shown as one row in Out for signing.
   // From the Inbox, each copy is its own request (not a reply on that email, which would get
   // one reply per person), and the email leaves Waiting for you on this phone.
-  const routeNext = (x) => ({ key: x.key, name: x.name, email: x.email, ...(x.phone ? { phone: x.phone } : {}), ...(x.code ? { code: x.code } : {}), ...(x.ask ? { ask: x.ask } : {}) });
+  const routeNext = (x, o) => ({ key: x.key, name: x.name, email: x.email, ...(x.phone ? { phone: x.phone } : {}), ...(x.code ? { code: x.code } : {}), ...(x.ask ? { ask: x.ask } : {}), ...(o && o.verify ? { verify: 'email' } : {}) });
+  // The options of the send sheet as the script reads them (v16).
+  const routeOptsBody = (o) => !o ? {} : { ...(o.expiresInDays ? { expiresInDays: o.expiresInDays } : {}), ...(o.reassign ? { reassign: true } : {}), ...(o.lang ? { lang: o.lang } : {}), ...(o.redirect ? { redirect: { done: o.redirect } } : {}) };
+  const usesV16 = (o) => !!(o && (o.expiresInDays || o.verify || o.reassign || o.lang || o.redirect));
+  // One public link (v16): made once, kept in a list on this phone (Settings → Public links),
+  // where it can be copied again or turned off.
+  async function makePublicLink(pick) {
+    busy('Making the public link…');
+    let j;
+    try {
+      const out = await buildPdf({ slots: true });
+      const body = { action: 'publish', title: fileName, url: getInbox().url, by: pick.by, name: baseName() + '-signed.pdf', pdf: toB64(out),
+        next: [{ public: true, key: pick.first.key, ...(pick.first.ask ? { ask: pick.first.ask } : {}), ...(pick.opts && pick.opts.lang ? { lang: pick.opts.lang } : {}) }, ...pick.rest.map((x) => routeNext(x, pick.opts))],
+        ...(pick.cc && pick.cc.length ? { cc: pick.cc } : {}), folder: (QS.drive && QS.drive.target(fileName, null)) || null, ...routeOptsBody(pick.opts) };
+      j = await apiPost(body);
+    } catch (e) {
+      busy('');
+      if (/unknown action/i.test(String(e.message))) toast('Public links need the latest Gmail script (version 16). Settings shows how to update it.', 10000);
+      else toast('Could not make the link: ' + e.message, 9000);
+      return;
+    }
+    busy('');
+    const links = readJSON('qs.publicLinks', []) || [];
+    links.unshift({ pid: j.pid, link: j.link, title: baseName(), at: Date.now(), perDay: j.perDay || 20 });
+    writeJSON('qs.publicLinks', links.slice(0, 30));
+    await saveNow({ published: { pid: j.pid, link: j.link, at: Date.now() } });
+    showPublicLink(j.link, baseName(), j.perDay || 20);
+  }
+  function showPublicLink(link, title, perDay) {
+    const wrap = el('div', 'sheet route-sheet public-made');
+    const cardEl = el('div', 'sheet-card');
+    const close = () => wrap.remove();
+    cardEl.append(el('p', null, 'Your public link for ' + title),
+      el('p', 'muted small route-note', `Anyone who opens it types their name and email, confirms the email with a code, and signs their own copy. Up to ${perDay} copies a day. Turn it off any time in Settings → Public links.`));
+    const box = el('p', 'public-link-text', link); box.id = 'publicLinkText';
+    cardEl.append(box);
+    const col = el('div', 'col');
+    const cp = btn('Copy the link', async () => { try { await navigator.clipboard.writeText(link); toast('Copied'); } catch (e) { toast('Could not copy: select the link and copy it.'); } }, 'primary big');
+    cp.id = 'publicLinkCopy';
+    col.append(cp);
+    if (navigator.share) col.append(btn('Share', async () => { try { await navigator.share({ title, url: link }); } catch (e) { /* cancelled */ } }));
+    col.append(btn('Done', () => { close(); closeEditor(); }, 'ghost'));
+    cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+  }
   async function sendBulk(pick, inbox, sentAt) {
     const { role, people } = pick.bulk;
     busy(`Getting ${people.length} copies ready…`);
@@ -2201,8 +2351,8 @@
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
         busy(`Sending ${group.copies.length + failed.length + 1} of ${people.length}: ${p.name}…`);
-        const next = [routeNext({ key: role.key, name: p.name, email: p.email, phone: p.phone, ask: role.ask }), ...pick.next.map(routeNext)];
-        const body = { action: 'route', inPerson: inP, id: '', title: fileName, url: getInbox().url, by: pick.by, name: baseName() + '-signed.pdf', pdf, key: base + ':' + p.email.toLowerCase(), next, ...(pick.cc && pick.cc.length ? { cc: pick.cc } : {}), folder, ...info };
+        const next = [routeNext({ key: role.key, name: p.name, email: p.email, phone: p.phone, ask: role.ask }, pick.opts), ...pick.next.map((x) => routeNext(x, pick.opts))];
+        const body = { action: 'route', inPerson: inP, id: '', title: fileName, url: getInbox().url, by: pick.by, name: baseName() + '-signed.pdf', pdf, key: base + ':' + p.email.toLowerCase(), next, ...(pick.cc && pick.cc.length ? { cc: pick.cc } : {}), folder, ...routeOptsBody(pick.opts), ...info };
         try {
           const j = await apiPost(body);
           if (role.ask && !j.up) upOld = true;
@@ -2336,8 +2486,37 @@
         byRow.append(el('span', 'route-who', 'Your name, as they see it'), by);
         cardEl.append(byRow);
         inputs.by = by;
+        // More options (v16, the free SignWell features): how long the link works, a code by
+        // email first, passing it on, their language, a page to open after. Remembered here.
+        const saved = readJSON('qs.routeOpts', {}) || {};
+        const more = el('details', 'route-more'); more.id = 'routeMore';
+        more.append(el('summary', null, 'More options: how long it works, email code, language'));
+        const sel = (id, label, opts, val) => {
+          const r = el('label', 'route-row'); const sl = el('select'); sl.id = id;
+          opts.forEach(([v, t]) => { const o = el('option', null, t); o.value = v; sl.append(o); });
+          sl.value = val; r.append(el('span', 'route-who', label), sl); more.append(r); return sl;
+        };
+        const tick = (id, label, on) => { const r = el('label', 'route-tick'); const c = el('input'); c.type = 'checkbox'; c.id = id; c.checked = !!on; r.append(c, el('span', null, label)); more.append(r); return c; };
+        const exp = sel('routeExpiry', 'The link works for', [['', '30 days'], ['14', '14 days'], ['7', '7 days'], ['3', '3 days'], ['1', '1 day']], String(saved.exp || ''));
+        const ver = tick('routeVerify', 'Each signer first confirms their email with a code we email them (free)', saved.verify);
+        const pass = tick('routePass', 'A signer may pass it to someone else to sign', saved.pass);
+        const lng = sel('routeLang', 'Their emails and signing screens in', [['', 'Automatic (emails English, screens their phone\'s language)'], ['en', 'English'], ['es', 'Spanish (Español)'], ['pt', 'Portuguese (Português)']], saved.lang || '');
+        const rdRow = el('label', 'route-row');
+        const rd = el('input'); rd.id = 'routeRedirect'; rd.type = 'url'; rd.placeholder = 'https://… (optional)'; rd.value = saved.rd || ''; rd.autocomplete = 'off';
+        rdRow.append(el('span', 'route-who', 'After they finish, open this page'), rd); more.append(rdRow);
+        cardEl.append(more);
+        inputs.opts = { exp, ver, pass, lng, rd };
       }
       const okEmail = (v) => /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v.trim());
+      // The options as chosen, or why not (a page to open must be https).
+      const readOpts = () => {
+        const o = inputs.opts;
+        if (!o) return {};
+        const rd = o.rd.value.trim();
+        if (rd && !/^https:\/\/[^\s"<>]+$/.test(rd)) { toast('The page to open after must start with https://'); return null; }
+        writeJSON('qs.routeOpts', { exp: o.exp.value, verify: o.ver.checked, pass: o.pass.checked, lang: o.lng.value, rd });
+        return { expiresInDays: o.exp.value ? Number(o.exp.value) : 0, verify: o.ver.checked, reassign: o.pass.checked, lang: o.lng.value, redirect: rd };
+      };
       const col = el('div', 'col');
       const send = btn('', () => {
         const rows = bulk.on ? inputs.slice(1) : inputs;
@@ -2366,10 +2545,30 @@
         if (many) many.people.forEach((x) => { if (x.phone) phones[x.email.toLowerCase()] = x.phone; });
         writeJSON('qs.signerEmails', remembered);
         writeJSON('qs.signerPhones', phones);
+        const opts = readOpts();
+        if (!opts) return;
         const byName = inputs.by.value.trim().slice(0, 80);
         writeJSON('qs.myName', byName);
-        close({ next, by: byName, cc, ...(many ? { bulk: many } : {}) });
+        close({ next, by: byName, cc, opts, ...(many ? { bulk: many } : {}) });
       }, 'primary big');
+      // One public link (v16): the first signer is whoever opens it; each gets their own copy,
+      // confirms their email with a code, and the signers after them sign each copy.
+      const pub = btn('Make one public link anyone can sign', () => {
+        const rest = inputs.slice(1);
+        const bad = rest.find(({ inp }) => !okEmail(inp.value));
+        if (bad) { toast(`${bad.x.name} signs each copy after them: add their email address.`, 6000); return; }
+        const cc = (inputs.copies || []).filter((c) => c.em.value.trim()).map((c) => ({ name: c.nm.value.trim().slice(0, 80) || c.em.value.trim(), email: c.em.value.trim() }));
+        const badCc = cc.find((c) => !okEmail(c.email));
+        if (badCc) { toast(`That is not an email address: ${badCc.email}`); return; }
+        const opts = readOpts();
+        if (!opts) return;
+        const byName = inputs.by.value.trim().slice(0, 80);
+        writeJSON('qs.myName', byName);
+        const first = inputs[0];
+        close({ publicLink: true, first: { key: first.x.key, name: first.x.name, ask: first.ask ? first.ask.value.trim().slice(0, 200) : '' },
+          rest: rest.map(({ x, inp, tel, code, ask }) => ({ ...x, email: inp.value.trim(), phone: usMobile(tel ? tel.value : ''), code: code ? code.value.trim() : '', ask: ask ? ask.value.trim().slice(0, 200) : '' })), by: byName, cc, opts });
+      }, 'ghost route-public');
+      pub.id = 'routePublic';
       refresh = () => {
         if (bulk.on) {
           const b = parseBulk(bulk.area.value), n = b.people.length;
@@ -2390,7 +2589,7 @@
         send.textContent = first ? `Send to ${first.x.name}` : 'Add an email address';
       };
       inputs.forEach(({ inp }) => { inp.oninput = refresh; });
-      if (!viaG) { refresh(); col.append(send); }
+      if (!viaG) { refresh(); col.append(send); if (!sender) col.append(pub); }
       if (sender) col.append(btn(`Send back to ${sender} now`, () => close({ next: [] }), viaG ? 'primary big' : 'big'));
       if (!viaG) col.append(btn('Change the order or add signers', () => { close(null); openSigners(); }, 'ghost'));
       col.append(btn('Cancel', () => close(null), 'ghost'));
@@ -2493,23 +2692,41 @@
   async function finishAsSigner() {
     const sign = docSign;
     const rec = await getRecord().catch(() => null);
-    if (rec && rec.completed) { toast(`You already sent this back on ${when(rec.completed)}.`, 5000); return; }
-    if (rec && rec.declined) { toast('You declined this one.', 5000); return; }
+    if (rec && rec.completed) { toast(tw('alreadySent', { when: when(rec.completed) }), 5000); return; }
+    if (rec && rec.declined) { toast(tw('youDeclined'), 5000); return; }
+    if (rec && rec.passed) { toast(tw('passedOn'), 5000); return; }
     if (needsConsent() && !(await askConsent())) return;
-    const open = guide ? guide.fields.filter((f) => !fieldDone(f)) : [];
+    if (guide) applyRules();
+    const open = guide ? guide.fields.filter((f) => isShown(f) && !fieldDone(f)) : [];
     // Required fields must be filled (v13, as SignWell does); optional ones can be left empty.
-    // A plain check_ box from a form is never required.
-    const must = open.filter((f) => !f.optional && !(f.kind === 'check' && !f.tagged && !f.placed));
+    // A plain check_ box from a form is never required. A required-if rule (v16) makes a field
+    // required while its rule is met; a group's boxes are counted as a group.
+    const must = open.filter((f) => R.required(f, valueOf) && !(f.kind === 'check' && !f.tagged && !f.placed));
     if (must.length) {
-      toast(`Fill ${must.length === 1 ? 'the required field' : `the ${must.length} required fields`} first. Tap Decline if you will not sign.`, 7000);
+      toast(tw(must.length === 1 ? 'fillRequired1' : 'fillRequiredN', { n: must.length }), 7000);
       guide.active = true; goField(guide.fields.indexOf(must[0]));
       return;
     }
-    const left = open.length;
-    if (left && !confirm(`${left} of your fields ${left === 1 ? 'is' : 'are'} still empty. Send it back anyway?`)) return;
-    if (sign.up && sign.ask && !signerFiles.length && !confirm(`${sign.by} asked you to attach: ${sign.ask}. Send without attaching anything?`)) return;
-    if (!left && !confirm(`Send your signed copy back to ${sign.by}${signerFiles.length ? ` with ${signerFiles.length} attached file${signerFiles.length === 1 ? '' : 's'}` : ''}?`)) return;
-    busy(signerFiles.length ? 'Sending back with your files…' : 'Sending back…');
+    const short = guide ? R.groupShort(sign.groups, guide.fields, isShown, fieldDone) : [];
+    if (short.length) {
+      toast(groupWords(short[0].g), 7000);
+      guide.active = true; goField(guide.fields.indexOf(short[0].members[0]));
+      return;
+    }
+    // A value given by the sender, or one typed before a check existed, is checked again.
+    const bad = guide ? guide.fields.filter((f) => isShown(f) && f.va && fieldDone(f) && R.check(f.va, fieldText(f), lang())) : [];
+    if (bad.length) {
+      toast(tw('fixField', { label: bad[0].label || tw('k_text'), msg: R.check(bad[0].va, fieldText(bad[0]), lang()) }), 7000);
+      guide.active = true; goField(guide.fields.indexOf(bad[0]));
+      return;
+    }
+    const left = open.filter((f) => !fieldOk(f)).length;
+    if (left && !confirm(tw(left === 1 ? 'emptyLeft1' : 'emptyLeftN', { n: left }))) return;
+    if (sign.up && sign.ask && !signerFiles.length && !confirm(tw('askAttachConfirm', { by: sign.by, ask: sign.ask }))) return;
+    if (!left && !confirm(signerFiles.length ? tw('sendBackFiles', { by: sign.by, n: signerFiles.length }) : tw('sendBack', { by: sign.by }))) return;
+    // The signing date is the day it is sent back (v16): a locked date is written again now.
+    items.filter((it) => it.locked && it.type === 'text').forEach((it) => { it.text = signingDate(); layoutItem(it); });
+    busy(tw(signerFiles.length ? 'sendingFiles' : 'sending'));
     const me = await clientInfo();
     let out = await buildPdf();
     // A test document (v13): marked on every page by the first signer, so every copy says so.
@@ -2522,12 +2739,12 @@
     }
     let j = null;
     try {
-      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}), ...(signerFiles.length ? { files: await signerFilesBody() } : {}) }) });
+      const res = await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdone', t: sign.key, pdf: toB64(out), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}), ...(sign.vt ? { vt: sign.vt } : {}), ...(signerFiles.length ? { files: await signerFilesBody() } : {}) }) });
       j = await res.json();
     } catch (e) {
       // No answer: once it went, the link is used up.
       let gone = false, known = false;
-      try { const k = await (await fetch(scriptUrl(sign.dep) + '?' + new URLSearchParams({ action: 'sget', t: sign.key, ...(sign.code ? { code: sign.code } : {}) }))).json(); known = true; gone = !k.ok && /used/.test(k.error || ''); }
+      try { const k = await (await fetch(scriptUrl(sign.dep) + '?' + new URLSearchParams({ action: 'sget', t: sign.key, ...(sign.code ? { code: sign.code } : {}), ...(sign.vt ? { vt: sign.vt } : {}) }))).json(); known = true; gone = !k.ok && /used/.test(k.error || ''); }
       catch (e2) { /* still unknown */ }
       if (!gone) throw Object.assign(new Error('no answer'), { unsure: !known });
       j = { ok: true };
@@ -2535,10 +2752,20 @@
     if (!j.ok) throw new Error(j.error || 'it was refused');
     await saveNow({ completed: Date.now(), exported: Date.now() });
     busy('');
-    toast(j.done ? `Done. Everyone has signed: ${sign.by} gets the signed copy, and you get one by email.`
-      : j.next ? `Done. ${j.next} signs next. You get a copy by email when everyone has signed.`
-        : `Done. Sent back to ${sign.by}.`, 9000);
-    closeEditor();
+    toast(j.done ? tw('doneAll', { by: sign.by }) : j.next ? tw('doneNext', { next: j.next }) : tw('doneBack', { by: sign.by }), 9000);
+    await closeEditor();
+    goOnTo(j.redirect || (sign.redirect && sign.redirect.done) || '', sign);
+  }
+  // The page the sender chose for after finishing or declining (v16): https only (the script
+  // checks too), a moment after the toast so the signer reads it.
+  function goOnTo(url, sign) {
+    if (!/^https:\/\/[^\s"<>]+$/.test(String(url || ''))) return;
+    let host = '';
+    try { host = new URL(url).host; } catch (e) { return; }
+    const was = linkLang; linkLang = sign ? (sign.lang || '') : linkLang;
+    toast(tw('going', { host }), 3000);
+    linkLang = was;
+    setTimeout(() => location.assign(url), 2600);
   }
 
   // "TEST DOCUMENT" across the top of every page and faintly across the middle (v13).
@@ -2835,13 +3062,14 @@
     const old = $('pages').querySelector('.sign-banner:not(.inperson-banner)'); if (old) old.remove();
     const b = el('div', 'sign-banner');
     if (docSign.test) b.append(el('span', 'test-pill', 'TEST'));
-    b.append(el('span', 'sign-banner-text', `${docSign.by} asks you to sign${docSign.of > 1 ? ` · signer ${docSign.step} of ${docSign.of}` : ''}`));
-    if (needsConsent()) { const a = btn('Agree to sign', () => askConsent(), 'small'); a.id = 'bannerAgree'; b.append(a); }
+    b.append(el('span', 'sign-banner-text', tw('bannerAsks', { by: docSign.by }) + (docSign.of > 1 ? ' · ' + tw('signerOf', { step: docSign.step, of: docSign.of }) : '')));
+    if (needsConsent()) { const a = btn(tw('agreeToSign'), () => askConsent(), 'small'); a.id = 'bannerAgree'; b.append(a); }
     // Only a script that takes files (v10) gets an Attach button: an older one would drop them.
-    if (docSign.up) b.append(btn(signerFiles.length ? `Files (${signerFiles.length})` : 'Attach files', pickSignerFiles, 'small ghost sign-attach'));
-    b.append(btn('Decline', declineAsSigner, 'small ghost'));
+    if (docSign.up) b.append(btn(signerFiles.length ? tw('files', { n: signerFiles.length }) : tw('attach'), pickSignerFiles, 'small ghost sign-attach'));
+    if (docSign.reassign) { const p = btn(tw('passOn'), openPassOn, 'small ghost'); p.id = 'bannerPass'; b.append(p); }
+    b.append(btn(tw('decline'), declineAsSigner, 'small ghost'));
     const box = el('div', 'sign-files');
-    if (docSign.ask) box.append(el('p', 'small sign-ask', `${docSign.by} asks you to attach: ${docSign.ask}`));
+    if (docSign.ask) box.append(el('p', 'small sign-ask', tw('asksAttach', { by: docSign.by, ask: docSign.ask })));
     signerFiles.forEach((f, i) => {
       const chip = el('span', 'sign-file');
       chip.append(document.createTextNode(`📎 ${f.name} · ${fmtSize(f.size)}`));
@@ -2877,21 +3105,59 @@
     const sign = docSign;
     if (!sign || completing) return;
     const rec = await getRecord().catch(() => null);
-    if (rec && (rec.completed || rec.declined)) { toast(rec.declined ? 'You already declined this.' : `You already signed and sent this back on ${when(rec.completed)}.`, 5000); return; }
-    const reason = prompt(`Why are you declining? ${sign.by} will see what you write (you can leave it blank).`, '');
+    if (rec && (rec.completed || rec.declined)) { toast(rec.declined ? tw('alreadyDeclined') : tw('alreadySigned', { when: when(rec.completed) }), 5000); return; }
+    const reason = prompt(tw('whyDecline', { by: sign.by }), '');
     if (reason === null) return;
-    if (!confirm(`Decline to sign ${sign.title}? ${sign.by} will be told, and this link will stop working.`)) return;
+    if (!confirm(tw('confirmDecline', { title: sign.title, by: sign.by }))) return;
     completing = true;
-    busy('Telling ' + sign.by + '…');
+    busy(tw('telling', { by: sign.by }));
     try {
       const me = await clientInfo();
-      const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdecline', t: sign.key, reason: reason.trim().slice(0, 500), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}) }) })).json();
-      if (!j.ok) throw new Error(j.error || 'it was refused');
+      const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sdecline', t: sign.key, reason: reason.trim().slice(0, 500), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}), ...(sign.vt ? { vt: sign.vt } : {}) }) })).json();
+      if (!j.ok) throw new Error(R.serverWords(lang(), j.error || 'it was refused'));
       await saveNow({ declined: Date.now() });
-      busy(''); toast(`You declined. ${sign.by} has been told.`, 7000);
-      closeEditor();
-    } catch (e) { busy(''); toast('Could not decline: ' + e.message, 7000); }
+      busy(''); toast(tw('declinedDone', { by: sign.by }), 7000);
+      await closeEditor();
+      goOnTo(j.redirect || (sign.redirect && sign.redirect.declined) || '', sign);
+    } catch (e) { busy(''); toast(tw('declineFailed', { e: e.message }), 7000); }
     finally { completing = false; }
+  }
+  // Someone else should sign (v16), when the sender allowed it: they get their own link by
+  // email, and this one stops working.
+  function openPassOn() {
+    const sign = docSign;
+    if (!sign || !sign.reassign || completing) return;
+    const wrap = el('div', 'sheet route-sheet pass-sheet');
+    const cardEl = el('div', 'sheet-card');
+    const close = () => wrap.remove();
+    cardEl.append(el('p', null, tw('passTitle')), el('p', 'muted small route-note', tw('passText', { by: sign.by })));
+    const mk = (id, ph, type) => { const i = el('input'); i.id = id; i.placeholder = ph; i.setAttribute('aria-label', ph); if (type) i.type = type; const r = el('label', 'route-row'); r.append(i); cardEl.append(r); return i; };
+    const nm = mk('passName', tw('theirName')), em = mk('passEmail', tw('theirEmail'), 'email'), why = mk('passWhy', tw('why'));
+    em.autocapitalize = 'off'; em.spellcheck = false;
+    const problem = el('p', 'small code-problem'); problem.hidden = true; cardEl.append(problem);
+    const col = el('div', 'col');
+    const go = btn(tw('passSend'), async () => {
+      const name = nm.value.trim(), email = em.value.trim();
+      if (!name) { problem.hidden = false; problem.textContent = tw('needName'); return; }
+      if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) { problem.hidden = false; problem.textContent = tw('needEmail'); return; }
+      go.disabled = true; completing = true;
+      busy(tw('passing', { name }));
+      try {
+        const me = await clientInfo();
+        const j = await (await fetch(scriptUrl(sign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sreassign', t: sign.key, name, email, reason: why.value.trim().slice(0, 300), ip: me.ip, ua: me.ua, ...(sign.code ? { code: sign.code } : {}), ...(sign.vt ? { vt: sign.vt } : {}) }) })).json();
+        busy('');
+        if (!j.ok) { problem.hidden = false; problem.textContent = R.serverWords(lang(), j.error || 'it was refused'); go.disabled = false; return; }
+        await saveNow({ passed: Date.now() });
+        close();
+        toast(tw('passDone', { name }), 8000);
+        closeEditor();
+      } catch (e) { busy(''); problem.hidden = false; problem.textContent = tw('passFailed', { e: e.message }); go.disabled = false; }
+      finally { completing = false; }
+    }, 'primary big');
+    go.id = 'passSend';
+    col.append(go, btn(tw('cancel'), close, 'ghost'));
+    cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+    setTimeout(() => nm.focus(), 50);
   }
 
   // Out for signing (2026-12-26): where each document you sent on stands, asked of your Gmail
@@ -3178,36 +3444,36 @@
       const wrap = el('div', 'sheet route-sheet consent-sheet');
       const cardEl = el('div', 'sheet-card');
       const done = (v) => { wrap.remove(); consentOpen = null; resolve(v); };
-      cardEl.append(el('p', null, 'Agree to sign electronically'),
-        el('p', 'muted small route-note', `${docSign.by} asks you to sign ${docSign.title || 'this document'}.`),
-        el('p', 'small consent-text', 'By tapping I agree, you agree to use electronic records and signatures for this document, and that your electronic signature counts the same as one on paper.'),
-        el('p', 'small consent-text', `You can read the whole document first. You can ask ${docSign.by} for a paper copy instead, or decline to sign.`));
+      cardEl.append(el('p', null, tw('consentTitle')),
+        el('p', 'muted small route-note', tw('consentAsks', { by: docSign.by, title: docSign.title || '' })),
+        el('p', 'small consent-text', tw('consentText1')),
+        el('p', 'small consent-text', tw('consentText2', { by: docSign.by })));
       const col = el('div', 'col');
-      const go = btn('I agree', async () => { go.disabled = true; const ok = await recordConsent(); go.disabled = false; if (ok) done(true); }, 'primary big');
+      const go = btn(tw('agree'), async () => { go.disabled = true; const ok = await recordConsent(); go.disabled = false; if (ok) done(true); }, 'primary big');
       go.id = 'consentAgree';
-      const later = btn('Read the document first', () => done(false), 'ghost'); later.id = 'consentLater';
-      const no = btn('Decline to sign', () => { done(false); declineAsSigner(); }, 'ghost'); no.id = 'consentDecline';
+      const later = btn(tw('readFirst'), () => done(false), 'ghost'); later.id = 'consentLater';
+      const no = btn(tw('declineBtn'), () => { done(false); declineAsSigner(); }, 'ghost'); no.id = 'consentDecline';
       col.append(go, later, no);
       cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
     });
     return consentOpen;
   }
   async function recordConsent() {
-    busy('Saving your agreement…');
+    busy(tw('savingAgree'));
     try {
       const me = await clientInfo();
       const res = await fetch(scriptUrl(docSign.dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'sconsent', t: docSign.key, ip: me.ip, ua: me.ua, ...(docSign.code ? { code: docSign.code } : {}) }) });
+        body: JSON.stringify({ action: 'sconsent', t: docSign.key, ip: me.ip, ua: me.ua, ...(docSign.code ? { code: docSign.code } : {}), ...(docSign.vt ? { vt: docSign.vt } : {}) }) });
       const j = await res.json();
       busy('');
-      if (!j.ok) { toast((j.error || 'Could not save your agreement') + '.', 8000); return false; }
+      if (!j.ok) { toast(R.serverWords(lang(), j.error || tw('agreeFailed')), 8000); return false; }
       docSign.agreed = Number(j.at) || Date.now();
       await saveNow({ sign: docSign });
       signBanner();
       return true;
     } catch (e) {
       busy('');
-      toast('Could not save your agreement. Check your connection and try again.', 8000);
+      toast(tw('agreeFailed'), 8000);
       return false;
     }
   }
@@ -3216,15 +3482,15 @@
       const wrap = el('div', 'sheet route-sheet code-sheet');
       const cardEl = el('div', 'sheet-card');
       const close = (v) => { wrap.remove(); resolve(v); };
-      cardEl.append(el('p', null, 'Access code'), el('p', 'muted small route-note', `${by} asks you to sign ${title || 'a document'}. Type the access code ${by} gave you to open it.`));
+      cardEl.append(el('p', null, tw('codeTitle')), el('p', 'muted small route-note', tw('codeAsks', { by, title: title || '' })));
       if (problem) cardEl.append(el('p', 'small code-problem', problem));
-      const inp = el('input'); inp.id = 'accessCode'; inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.placeholder = 'Access code';
-      inp.setAttribute('aria-label', 'Access code');
+      const inp = el('input'); inp.id = 'accessCode'; inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.placeholder = tw('codeTitle');
+      inp.setAttribute('aria-label', tw('codeTitle'));
       const row = el('label', 'route-row'); row.append(inp); cardEl.append(row);
       const col = el('div', 'col');
-      const go = btn('Open', () => { const v = inp.value.trim(); if (v) close(v); }, 'primary big');
+      const go = btn(tw('open'), () => { const v = inp.value.trim(); if (v) close(v); }, 'primary big');
       inp.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
-      col.append(go, btn('Cancel', () => close(null), 'ghost'));
+      col.append(go, btn(tw('cancel'), () => close(null), 'ghost'));
       cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
       setTimeout(() => inp.focus(), 50);
     });
@@ -3234,39 +3500,163 @@
       const ex = (await DB.all()).find((d) => d.sign && d.sign.key === key && !d.deletedAt);
       if (ex) {
         await resumeDoc(ex.id);
-        if (ex.completed) toast(`You already signed this and sent it back on ${when(ex.completed)}.`, 6000);
+        linkLang = (ex.sign && ex.sign.lang) || '';
+        if (ex.completed) toast(tw('alreadySent', { when: when(ex.completed) }), 6000);
+        else if (ex.passed) toast(tw('passedOn'), 6000);
+        linkLang = null;
         return;
       }
     } catch (e) { /* open it from the link */ }
-    busy('Opening the document…');
-    let j, code = '';
+    if (linkLang === null) linkLang = '';
+    try { await openSignLinkNow(dep, key); } finally { linkLang = null; }
+  }
+  async function openSignLinkNow(dep, key) {
+    busy(tw('opening'));
+    let j, code = '', vt = '';
     const me = await clientInfo();
-    const fetchIt = async () => (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key, ip: me.ip, ua: me.ua, ...(code ? { code } : {}) }))).json();
+    const fetchIt = async () => (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'sget', t: key, ip: me.ip, ua: me.ua, ...(code ? { code } : {}), ...(vt ? { vt } : {}) }))).json();
     try { j = await fetchIt(); }
-    catch (e) { busy(''); toast('Could not open the document. Check your connection and open the link again.', 9000); return; }
+    catch (e) { busy(''); toast(tw('openFailed'), 9000); return; }
     busy('');
+    if (j && j.lang) linkLang = j.lang;
     let problem = '';
     while (j && (j.needCode || (!j.ok && code && /access code/i.test(j.error || '') && !/locked/i.test(j.error || '')))) {
       if (!j.ok) problem = j.error + '.';
       const asked = await askAccessCode(j.by || (j.needCode ? '' : 'The sender') || 'The sender', j.title || '', problem);
-      if (!asked) { toast('Not opened. Open the link again when you have the code.', 6000); return; }
+      if (!asked) { toast(tw('notOpened'), 6000); return; }
       code = asked;
-      busy('Opening the document…');
+      busy(tw('opening'));
       try { const prev = j; j = await fetchIt(); if (!j.ok && !j.by) Object.assign(j, { by: prev.by, title: prev.title }); }
-      catch (e) { busy(''); toast('Could not open the document. Check your connection and open the link again.', 9000); return; }
+      catch (e) { busy(''); toast(tw('openFailed'), 9000); return; }
       busy('');
     }
-    if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
+    // The email code (v16): sent by the script when the link is opened; typed here.
+    while (j && j.ok && j.needEmailCode) {
+      if (j.lang) linkLang = j.lang;
+      const got = await askEmailCode(dep, key, code, j);
+      if (!got) { toast(tw('notOpened'), 6000); return; }
+      vt = got;
+      busy(tw('opening'));
+      try { j = await fetchIt(); }
+      catch (e) { busy(''); toast(tw('openFailed'), 9000); return; }
+      busy('');
+    }
+    if (!j || !j.ok) { toast(R.serverWords(lang(), (j && j.error) || tw('linkBroken')).replace(/([^.])$/, '$1.'), 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
       ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true, tz: String(j.tz || '').slice(0, 60),
       // v13 (2026-12-28, BlueKeys parity): fields placed by position, a test document, and the
       // agreement to sign electronically (asked once, before signing).
-      fields: Array.isArray(j.fields) ? j.fields.slice(0, 150) : [], test: j.test === true, cons: j.cons === true, agreed: Number(j.agreed) || 0 };
+      fields: Array.isArray(j.fields) ? j.fields.slice(0, 150) : [], test: j.test === true, cons: j.cons === true, agreed: Number(j.agreed) || 0,
+      // v16: the device key from the email code, checkbox groups, where to go after, whether the
+      // turn can be passed on, the language, and Google's clock for the signing date.
+      vt, groups: Array.isArray(j.groups) ? j.groups.slice(0, 30) : [], redirect: j.redirect || null, reassign: j.reassign === true,
+      lang: String(j.lang || ''), now: Number(j.now) || 0, nowAt: Date.now() };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (needsConsent() && !(await askConsent())) return;
-    if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
-    else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
+    if (!guide) toast(tw('nothingMarked', { by: meta.by, title: meta.title }), 10000);
+    else toast(tw('asksTap', { by: meta.by, title: meta.title }), 6000);
+  }
+  // The code the script emailed the signer (v16): typed here, checked by the script, which
+  // gives back a key for this phone. A new code can be asked for; a wrong one says how many
+  // tries are left.
+  function askEmailCode(dep, key, code, j) {
+    return new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet code-sheet ecode-sheet');
+      const cardEl = el('div', 'sheet-card');
+      const close = (v) => { wrap.remove(); resolve(v); };
+      const note = el('p', 'muted small route-note', tw(j.sent ? 'ecodeSent' : 'ecodeWaiting', { to: j.to || '' }));
+      cardEl.append(el('p', null, tw('ecodeTitle')), note);
+      const problem = el('p', 'small code-problem'); problem.hidden = true;
+      const inp = el('input'); inp.id = 'emailCode'; inp.inputMode = 'numeric'; inp.autocomplete = 'one-time-code'; inp.maxLength = 6;
+      inp.placeholder = tw('ecodePlaceholder'); inp.setAttribute('aria-label', tw('ecodePlaceholder'));
+      const row = el('label', 'route-row'); row.append(inp); cardEl.append(row, problem);
+      const post = async (body) => (await fetch(scriptUrl(dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ t: key, ...(code ? { code } : {}), ...body }) })).json();
+      const say = (t) => { problem.hidden = !t; problem.textContent = t || ''; };
+      const col = el('div', 'col');
+      const go = btn(tw('ecodeConfirm'), async () => {
+        const v = inp.value.replace(/\D/g, '');
+        if (v.length !== 6) { say(tw('ecodePlaceholder')); return; }
+        go.disabled = true; say(tw('checking'));
+        try {
+          const me = await clientInfo();
+          const a = await post({ action: 'sverify', ecode: v, ip: me.ip, ua: me.ua });
+          go.disabled = false;
+          if (a.ok && a.vt) { close(a.vt); return; }
+          say(R.serverWords(lang(), a.error || 'That code is not right'));
+          inp.select();
+        } catch (e) { go.disabled = false; say(tw('openFailed')); }
+      }, 'primary big');
+      go.id = 'emailCodeGo';
+      inp.oninput = () => { if (inp.value.replace(/\D/g, '').length === 6) go.click(); };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+      const again = btn(tw('ecodeResend'), async () => {
+        again.disabled = true;
+        try { const a = await post({ action: 'scode' }); say(a.ok ? '' : R.serverWords(lang(), a.error || '')); if (a.ok) note.textContent = tw('ecodeResent', { to: a.to || j.to || '' }); }
+        catch (e) { say(tw('openFailed')); }
+        setTimeout(() => { again.disabled = false; }, 20000);
+      }, 'ghost');
+      again.id = 'emailCodeAgain';
+      col.append(go, again, btn(tw('cancel'), () => close(null), 'ghost'));
+      cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+      setTimeout(() => inp.focus(), 50);
+    });
+  }
+
+  // One public signing link (v16): #public=<script>~<link id>. Anyone who opens it types their
+  // name and email and gets their own copy, opened right here once they confirm the email code.
+  const PUBLIC_LINK = /^#public=([\w-]{10,200})~([a-f0-9]{20})$/;
+  function checkPublicLink() {
+    const m = location.hash.match(PUBLIC_LINK);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname);
+    openPublicLink(m[1], m[2]);
+    return true;
+  }
+  async function openPublicLink(dep, pid) {
+    linkLang = '';
+    busy(tw('opening'));
+    let j;
+    try { j = await (await fetch(scriptUrl(dep) + '?' + new URLSearchParams({ action: 'pget', p: pid }))).json(); }
+    catch (e) { busy(''); toast(tw('openFailed'), 9000); linkLang = null; return; }
+    busy('');
+    if (!j || !j.ok) { toast(R.serverWords(lang(), (j && j.error) || tw('linkBroken')), 10000); linkLang = null; return; }
+    linkLang = j.lang || '';
+    const start = await new Promise((resolve) => {
+      const wrap = el('div', 'sheet route-sheet public-sheet');
+      const cardEl = el('div', 'sheet-card');
+      const close = (v) => { wrap.remove(); resolve(v); };
+      if (j.test) cardEl.append(el('span', 'test-pill', 'TEST'));
+      cardEl.append(el('p', null, tw('pubTitle', { by: j.by, title: j.title })), el('p', 'muted small route-note', tw('pubText')));
+      const mk = (id, ph, v, type) => { const i = el('input'); i.id = id; i.placeholder = ph; i.setAttribute('aria-label', ph); i.value = v || ''; if (type) i.type = type; const r = el('label', 'route-row'); r.append(i); cardEl.append(r); return i; };
+      const d = readJSON(DETAILS_KEY, {}) || {};
+      const nm = mk('pubName', tw('yourName'), d.name || readJSON('qs.myName', '') || ''), em = mk('pubEmail', tw('yourEmail'), d.email || '', 'email');
+      em.autocapitalize = 'off'; em.spellcheck = false;
+      const problem = el('p', 'small code-problem'); problem.hidden = true; cardEl.append(problem);
+      const col = el('div', 'col');
+      const go = btn(tw('pubGo'), async () => {
+        const name = nm.value.trim(), email = em.value.trim();
+        if (!name) { problem.hidden = false; problem.textContent = tw('needName'); return; }
+        if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) { problem.hidden = false; problem.textContent = tw('needEmail'); return; }
+        go.disabled = true;
+        busy(tw('pubStarting'));
+        try {
+          const me = await clientInfo();
+          const a = await (await fetch(scriptUrl(dep), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'pstart', p: pid, name, email, ip: me.ip, ua: me.ua }) })).json();
+          busy('');
+          if (!a.ok) { problem.hidden = false; problem.textContent = R.serverWords(lang(), a.error || ''); go.disabled = false; return; }
+          saveDetail('name', name); saveDetail('email', email);
+          close(a);
+        } catch (e) { busy(''); problem.hidden = false; problem.textContent = tw('pubFailed', { e: e.message }); go.disabled = false; }
+      }, 'primary big');
+      go.id = 'pubGo';
+      col.append(go, btn(tw('cancel'), () => close(null), 'ghost'));
+      cardEl.append(col); wrap.append(cardEl); document.body.append(wrap);
+      setTimeout(() => (nm.value ? em : nm).focus(), 50);
+    });
+    if (!start) { linkLang = null; return; }
+    await openSignLink(start.base || dep, start.key);
+    linkLang = null;
   }
 
   // A "Sign now" link in his own Inbox email (2026-12-26, his ask: open the document straight
@@ -3420,8 +3810,8 @@
     openConnect(m[1]);
     return true;
   }
-  window.addEventListener('hashchange', () => { if (!checkConnectLink() && !checkSignLink()) checkInboxLink(); });
-  if (!checkConnectLink() && !checkSignLink() && !checkInboxLink()) loadShared();
+  window.addEventListener('hashchange', () => { if (!checkConnectLink() && !checkSignLink() && !checkPublicLink()) checkInboxLink(); });
+  if (!checkConnectLink() && !checkSignLink() && !checkPublicLink() && !checkInboxLink()) loadShared();
 
   // "Open with" Quick Sign (2026-12-04): Android's Open with list hands the
   // PDF to the Quick Sign app (android/), and Chrome passes it here. Same

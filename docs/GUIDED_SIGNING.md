@@ -499,7 +499,7 @@ the app does. It POSTs JSON. Apps Script answers 302 to
 `script.googleusercontent.com`: follow it as a GET (a normal `fetch` does). The
 HTTP status is always 200; read `ok` (`{ ok: false, error }` on a refusal,
 `"unauthorized"` for a wrong token). Script v13 is needed for everything marked
-v13 (`ping` answers `v: 13`).
+v13 (`ping` answers `v: 13`), v16 for everything marked v16.
 
 ```json
 { "token": "<the script's private key>", "action": "route",
@@ -557,6 +557,12 @@ each step: `{ ref, event, title, status, at, tag, test }` plus:
 | `declined` | a signer declines | `signer`, `reason` |
 | `void` | you cancel it | |
 | `completed` | everyone has signed | `sha256`, `name`, `pdf` (base64, the certificate is its last page), `record`, `certificate` (v13, its text) |
+| `verified` (v16) | a signer confirms their email with the code | `signer` |
+| `reassigned` (v16) | a signer passes their turn to someone else | `from`, `to` (`{ name, email }` each), `reason`, `step`, `of`; then `sent` for the new person |
+| `expired` (v16) | the link's time ran out | `step`, `of` |
+
+A copy started from a public link (v16) carries `publicLink: "<link id>"` on every
+callback.
 
 From v13 a callback is signed: `X-QuickSign-Signature: t=<unix seconds>,v1=<hex
 HMAC-SHA256(secret, t + "." + the raw body)>`. Check it against the raw body,
@@ -582,6 +588,84 @@ secret itself went in `X-QuickSign-Secret`.) Each callback is tried once; use
   back only if its SHA-256 is the one recorded when it finished. Before it is done:
   `{ status, test }` and no PDF. The record lasts 60 days after it finished; after
   that, and if that email was deleted, it says the copy was not found.
+
+### What v16 adds (the free SignWell features)
+
+Script v16 (`ping` answers `v: 16`, and `brand: { logo, replyTo }`). Everything
+below is optional, and an older script ignores it, so check `v` before relying on
+it. Nothing here costs anything: the email code goes by email, never by text.
+
+**On `route`** (and `publish`, below):
+
+```json
+{ "expiresInDays": 7,
+  "redirect": { "done": "https://<system>/thanks", "declined": "https://<system>/sorry" },
+  "reassign": true,
+  "lang": "es",
+  "logo": "https://<system>/logo.png",
+  "replyTo": "office@example.com",
+  "next": [ { "name": "Tagesia Rhodes", "email": "t@example.com", "verify": "email", "lang": "es" } ],
+  "groups": [ { "id": "term", "min": 1, "max": 1, "label": "Lease term" } ],
+  "fields": [ "...see below..." ] }
+```
+
+- `expiresInDays` (1 to 30): the link stops working then, whoever's turn it is
+  (without it, 30 days from when each signer's turn starts). The email says until
+  when. `status` answers `expires` (milliseconds).
+- `redirect`: https pages, 300 characters at most. The signer is taken there a
+  moment after finishing (`done`) or declining (`declined`). `sdone` and
+  `sdecline` answer `redirect` too.
+- `reassign: true`: a signer may pass their turn to someone else (name, email,
+  reason). The new person gets their own link, keeps the same signer key (the
+  fields stay theirs), and still needs the email code if the first one did; an
+  access code is not passed on. At most 3 times. The certificate shows who passed
+  it to whom and why; `status` gives each signer's `passedFrom`.
+- `lang` (`en`, `es`, `pt`), for everyone or per signer in `next`: their emails
+  (signing, reminder, code, cancel) and their signing screens. Unset: emails in
+  English, screens in the language of their phone if it is Spanish or Portuguese.
+  The certificate stays English.
+- `logo` (an https picture) and `replyTo`: on every email of this request. Set
+  once for every request with `brand` (below), or per request here.
+- `verify: "email"` on a signer: before the document opens, a 6-digit code is
+  emailed to them (it works 10 minutes, 5 tries, at most 5 codes an hour). The
+  `sent` callback, the route answer and `link` say `needsEmailCode: true`.
+  Anything else for `verify` is refused (no text-message codes). The certificate
+  shows "Confirmed their email with a code".
+
+**Fields placed by position** take, besides v13's keys:
+
+| key | what |
+| --- | --- |
+| `id` | a name other fields' rules use (letters, numbers, `-`, `_`; unique) |
+| `showIf` | `{ "field": "<id>", "checked": true }`, `{ "field": "<id>", "equals": "Dog" }` or `{ "field": "<id>", "filled": true }`: the field shows only then. A hidden field is empty: whatever was put in it is taken out |
+| `requireIf` | the same shape: the field is required only then (give it `"required": false`) |
+| `group` | a checkbox's group `id` (declared in `groups`) |
+| `validate` | on a text field: `"number"`, `"letters"`, `"email"`, `"phone"`, `"zip"`, or `{ "pattern": "<regex>", "message": "..." }` |
+| `autofill` | on a text field: `"name"`, `"email"`, `"phone"`, `"company"`, `"title"`, `"address"`. Name and email come from the request, the rest from what the signer typed before on that phone |
+| `editable` | on a date field: `true` lets the signer change it. Otherwise a date is the day they sign, on Google's clock, and cannot be changed |
+
+Rules may only name fields of the same signer. `groups` are
+`{ "id", "min" (default 0), "max" (default 1), "label" }`: `max: 1` is pick
+one (picking another unpicks the first); a signer cannot finish below `min`.
+Boxes with the same `label` fill together. Each is refused in words when wrong
+(an unknown id, a group with no checkboxes, a pattern that does not compile).
+In the stored compact form (what `sget` gives the signer's page) these are `id`,
+`sh`, `rq` (`{ f, c | e | fl }`), `gr`, `va`, `af`, `ed`, and groups
+`{ i, mn, mx, l }`.
+
+**One public link** (`publish`, with the token): the same body as `route`, with
+`next[0]` `{ "public": true, "lang": "es", "ask": "..." }` for whoever opens the
+link, the people after them (a landlord countersigning) as usual, and `perDay`
+(copies a day, default 20, at most 50). It answers `{ pid, link, perDay }`; the
+link is `https://michaelhomere-spec.github.io/Quiksign/#public=<deploy id>~<pid>`.
+Whoever opens it types their name and email, confirms the email with a code, and
+signs their own copy, which is an ordinary request (its callbacks carry
+`publicLink`). One copy per email address every 6 hours. `unpublish` with `pid`
+turns it off (copies already sent still work); `pstatus` with `pids` gives each
+link's `on`, `total`, `today`, `perDay`.
+
+**`brand`** with `logo` and `replyTo` (either may be empty): the defaults for every
+email. `ping` answers them as `brand`.
 
 **Connecting a system in one paste.** In Quick Sign, Settings → Gmail Inbox (when
 connected through a Gmail script) → **Copy connection code for BlueKeys** copies
