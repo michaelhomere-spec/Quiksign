@@ -493,28 +493,92 @@ signed. Gmail-script Inbox only (script `v: 7`).
 
 ### Starting a request from another system (BlueKeys)
 
-A system that holds the script's address and private key can start a request
-itself, the same way the app does, with a POST of `text/plain` JSON:
+A system that holds the script's address (its Web app URL, `.../exec`) and private
+key (`TOKEN`, the same one the app uses) can start a request itself, the same way
+the app does. It POSTs JSON. Apps Script answers 302 to
+`script.googleusercontent.com`: follow it as a GET (a normal `fetch` does). The
+HTTP status is always 200; read `ok` (`{ ok: false, error }` on a refusal,
+`"unauthorized"` for a wrong token). Script v13 is needed for everything marked
+v13 (`ping` answers `v: 13`).
 
 ```json
 { "token": "<the script's private key>", "action": "route",
-  "title": "Lease - 169 Thomas St Unit 3L.pdf", "name": "lease_agreement-signed.pdf",
+  "title": "Lease - 169 Thomas St Unit 3L", "name": "lease_agreement-signed.pdf",
   "url": "<the script's Web app URL>", "by": "Sotrel Management",
-  "pdf": "<base64 PDF>",
-  "next": [ { "key": "signer1", "name": "Tagesia Rhodes", "email": "t@example.com" },
-            { "key": "signer2", "name": "Michael Homere", "email": "michael@example.com", "phone": "9735550123" } ],
+  "key": "<a key of your own: the same key within 6 hours sends nothing twice>",
+  "pdf": "<base64 PDF, 25 MB at most>",
+  "next": [ { "name": "Tagesia Rhodes", "email": "t@example.com", "phone": "9735550123", "code": "4821", "ask": "Photo ID" },
+            { "name": "Michael Homere", "email": "michael@example.com" } ],
   "cc": [ { "name": "Anderson CPA", "email": "cpa@example.com" } ],
+  "fields": [ { "page": 1, "x": 72, "y": 600, "w": 200, "h": 28, "type": "signature", "signer": 1 },
+              { "page": 1, "x": 72, "y": 200, "w": 160, "h": 20, "type": "text", "signer": 1, "value": "Tagesia Rhodes", "label": "Print your name" },
+              { "page": 9, "x": 300, "y": 600, "w": 60, "h": 22, "type": "initials", "signer": 2, "required": false } ],
+  "test": true,
   "callback": { "url": "https://<system>/quicksign-webhook", "secret": "<shared secret>", "tag": "lease:<id>" } }
 ```
 
-It answers `{ "ok": true, "ref": "<reference>" }`. The PDF may carry SignWell
-tags (section 1) or `<name>_sig_1` fields. If `callback` is given, the script
-POSTs JSON to it, with the header `X-QuickSign-Secret`, on each `signed`,
-`declined`, `void` and `completed` event: `{ ref, event, title, status, at,
-tag, signer, reason, sha256 }`, and on `completed` also `pdf` (base64, with the
-certificate page) and `record`. `{ "action": "status", "refs": [...] }`,
-`"void"` and `"remind"` (with `ref`) work the same way. With no Inbox email to
-reply to, the finished copy goes to the script owner's Gmail and to each signer.
+- **Signers** sign in the order listed, at most 10. A signer's `key` is what
+  their fields are named by; with none (v13) it is their place: `signer1`,
+  `signer2`, which is how SignWell tags (`{{s:1}}`, `{{t:2}}`) and placed fields
+  name them. `phone` (a US mobile) is texted the link when texting is set up;
+  `code` is an access code they type before the PDF opens (kept only as a
+  salted fingerprint); `ask` asks them to attach files.
+- **Fields placed by position (v13)**, instead of or beside tags in the PDF:
+  `page` (1 = first), `x`, `y`, `w`, `h` in PDF points from the **top-left
+  corner of the page as shown**, `type` (`signature`, `initials`, `date`,
+  `text`, `checkbox`, `dropdown` with `options`), `signer` (1 = first in the
+  order), `required` (default `true`; a signer cannot finish with a required
+  field empty), `value` (a text or dropdown field starts filled with it, a
+  checkbox starts ticked with `true`; the signer can change it), `label`. At
+  most 150, kept beside the request (9 KB); the PDF itself is not changed.
+- **`test: true` (v13)** marks it a test: the emails say TEST, every page of the
+  signed copy says "TEST DOCUMENT - NOT A REAL AGREEMENT", and so does the
+  certificate.
+- **Consent (v13)**: each signer agrees to sign electronically once, before
+  signing ("I agree", "Read the document first" or "Decline to sign"). It is
+  recorded on Google's clock and shown on the certificate as "Agreed to sign
+  electronically".
+
+It answers `{ ok, ref, to, name, waiting, reminders, up }`, and from v13 also
+`{ signer: { key, name, email }, step, of, link, needsCode, fields, test }`.
+`ref` is the request's reference; `link` is the current signer's signing link.
+Links exist one at a time: the next signer's link is made when it is their turn.
+
+**Callbacks.** If `callback` is given, the script POSTs JSON to its `url` on
+each step: `{ ref, event, title, status, at, tag, test }` plus:
+
+| event | when | also |
+| --- | --- | --- |
+| `sent` (v13) | a signer's turn starts | `signer`, `step`, `of`, `link`, `needsCode` |
+| `opened` (v13) | a signer first opens their link | `signer`, `step`, `of` |
+| `consented` (v13) | a signer agrees to sign electronically | `signer` |
+| `signed` | each signer finishes (not only the last) | `signer`, `sha256`, `step`, `of` |
+| `reminded` (v13) | a reminder is sent by hand | as `sent` |
+| `declined` | a signer declines | `signer`, `reason` |
+| `void` | you cancel it | |
+| `completed` | everyone has signed | `sha256`, `name`, `pdf` (base64, the certificate is its last page), `record`, `certificate` (v13, its text) |
+
+From v13 a callback is signed: `X-QuickSign-Signature: t=<unix seconds>,v1=<hex
+HMAC-SHA256(secret, t + "." + the raw body)>`. Check it against the raw body,
+refuse a `t` more than 5 minutes off, compare in constant time. (Before v13 the
+secret itself went in `X-QuickSign-Secret`.) Each callback is tried once; use
+`status` as the record.
+
+**Other actions**, each `{ token, action, ... }`:
+
+- `status` with `refs` (50 at most): each request's `status` (`out`, `done`,
+  `declined`, `void`, `expired`, `gone`), `step`, `of`, and each signer's
+  `key`, `state` (`sent`, `opened`, `signed`, `declined`, `waiting`) and times
+  (`opened`, `consented`, `signed`, `texted`), `cc`, `locked`, `test`.
+- `void` with `ref`: cancels it; the link stops working and the person whose turn
+  it was is told.
+- `remind` with `ref`: sends the same link again (not within an hour of the last
+  one; it also unlocks a link locked by five wrong access codes).
+- `link` with `ref` (v13): the current signer's `link`, `signer`, `step`, `of`,
+  `needsCode`, e.g. for a "Sign your lease" button. Only while it is `out`.
+
+With no Inbox email to reply to, the finished copy goes to the script owner's
+Gmail and to each signer, once each.
 
 **To file the finished copy**, look on the original thread for a reply with
 "Everyone has signed" and a PDF attached. A reply with only "Signed and
