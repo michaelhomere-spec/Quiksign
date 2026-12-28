@@ -95,7 +95,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 14;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28)
+const VERSION = 15;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28), 15 = old records removed on the 12-hour timer too (2026-12-28)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -1242,6 +1242,9 @@ function remind_(body) {
 /** Runs by itself every 12 hours (made the first time you send a PDF on): anyone who has had
  *  their link for 2 days without signing gets a reminder, at most 3 times. */
 function remindSigners() {
+  // The privacy policy says a request's record is removed 60 days after it ends: removed here
+  // too (v15), not only when the next request is sent.
+  try { forgetOld_(); } catch (e) { /* the next run tries again */ }
   const props = PropertiesService.getScriptProperties();
   const all = props.getProperties();
   Object.keys(all).forEach(function (k) {
