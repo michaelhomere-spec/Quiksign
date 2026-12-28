@@ -2450,58 +2450,137 @@
     let signedHash = '';
     try { signedHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { /* no WebCrypto */ }
     const doc = await PDFDocument.load(bytes);
-    const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
-    let page = doc.addPage([612, 792]);
-    let y = 744;
-    const ink = rgb(0.12, 0.14, 0.2), grey = rgb(0.4, 0.45, 0.52);
+    const before = doc.getPageCount();
+    const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold), mono = await doc.embedFont(StandardFonts.Courier);
+    const W = 612, H = 792, M = 48, CW = W - 2 * M;
+    const navy = rgb(0.118, 0.227, 0.541), ink = rgb(0.06, 0.09, 0.16), grey = rgb(0.39, 0.45, 0.55), rule = rgb(0.886, 0.91, 0.94), soft = rgb(0.973, 0.98, 0.988), white = rgb(1, 1, 1);
+    const okBg = rgb(0.863, 0.988, 0.906), okInk = rgb(0.086, 0.396, 0.204);
+    // The same time zone as the email certificate (the sender's script), else this device's.
+    let tz = String(sign.tz || '');
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); } catch (e) { tz = ''; }
+    if (!tz) { try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { tz = 'UTC'; } }
+    const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+    const when = (ms) => (ms ? fmt.format(new Date(ms)).replace(/[\u202f\u00a0]/g, ' ') : '');
+    const T = (s) => safeText(String(s == null ? '' : s));
     const wrap = (text, f, size, width) => {
       const out = []; let line = '';
-      for (const w of safeText(text).split(/\s+/)) {
+      for (const w of T(text).split(/\s+/)) {
         const t = line ? line + ' ' + w : w;
         if (f.widthOfTextAtSize(t, size) > width && line) { out.push(line); line = w; } else line = t;
       }
       if (line) out.push(line);
       return out;
     };
-    const say = (text, { size = 10, f = font, color = ink, x = 54, width = 504, gap = 3 } = {}) => {
-      for (const l of wrap(text, f, size, width)) {
-        if (y < 60) { page = doc.addPage([612, 792]); y = 744; }
-        page.drawText(l, { x, y, size, font: f, color }); y -= size + gap;
+    // A box with round corners, its top-left corner at (x, top).
+    const box = (x, top, w, h, fill, border) => {
+      const r = Math.min(8, h / 2);
+      const d = `M ${r} 0 H ${w - r} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} H ${r} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`;
+      page.drawSvgPath(d, { x, y: top, color: fill || undefined, borderColor: border || undefined, borderWidth: border ? 0.8 : 0 });
+    };
+    const pill = (word, x, base) => {
+      const w = bold.widthOfTextAtSize(T(word), 8) + 14;
+      box(x, base + 10, w, 14, okBg, null);
+      page.drawText(T(word), { x: x + 7, y: base + 0.5, size: 8, font: bold, color: okInk });
+      return w;
+    };
+    let page, y;
+    const newPage = (first) => {
+      page = doc.addPage([W, H]);
+      if (first) {
+        page.drawRectangle({ x: 0, y: H - 88, width: W, height: 88, color: navy });
+        page.drawText('QUICK SIGN', { x: M, y: H - 36, size: 9, font: bold, color: rgb(0.78, 0.82, 0.99) });
+        page.drawText('Certificate of completion', { x: M, y: H - 64, size: 24, font: bold, color: white });
+        y = H - 110;
+      } else {
+        page.drawText('Certificate of completion (continued)', { x: M, y: H - 44, size: 9, font: bold, color: grey });
+        y = H - 68;
       }
     };
+    const ensure = (h) => { if (y - h < 64) newPage(false); };
+    newPage(true);
+
     const log = sign.log || [];
-    const firstSent = log.find((x) => x.e === 'sent');
-    say('Signing certificate', { size: 18, f: bold });
-    y -= 4;
-    say(`Document: ${sign.title || ''}`, { f: bold });
-    say(`Reference: ${sign.ref || ''}   ·   Pages before this one: ${doc.getPageCount() - 1}`, { color: grey });
-    if (firstSent && firstSent.h) say(`Original document fingerprint (SHA-256): ${firstSent.h}`, { size: 8.5, color: grey });
-    if (signedHash) say(`Signed pages fingerprint (SHA-256, the pages before this one): ${signedHash}`, { size: 8.5, color: grey });
-    if (sign.seal) say('Sealed: the finished file carries a digital signature over the whole file, so Adobe Reader shows it as altered if anything is changed after signing.', { size: 8.5, color: grey });
-    y -= 8;
     const started = log.find((x) => x.e === 'started');
-    const parties = [];
-    if (started) parties.push({ role: 'Sender', name: started.name, email: started.email, rows: [['Sent it for signing', started.at, started.ip, started.ua]] });
-    log.filter((x) => x.e === 'inperson').forEach((x) => parties.push({ role: 'Signed in person', name: x.name, email: '', rows: [["Signed on the sender's phone", x.at, x.ip, x.ua]] }));
-    (sign.signers || []).forEach((s, i) => {
-      const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'signed' || x.e === 'reminded'));
-      const email = (mine.find((x) => x.email) || {}).email || (i === sign.step - 1 ? sign.email : '');
-      const rows = mine.filter((x) => x.e !== 'reminded').map((x) => [{ sent: 'Sent the link', opened: 'Opened it', signed: 'Signed' }[x.e], x.at, x.ip, x.ua]);
-      if (i === sign.step - 1) rows.push(['Signed (time from their device)', Date.now(), me.ip, me.ua]);
-      parties.push({ role: `Signer ${i + 1}`, name: s.name, email, rows });
-    });
-    for (const pt of parties) {
-      if (y < 120) { page = doc.addPage([612, 792]); y = 744; }
-      page.drawLine({ start: { x: 54, y: y + 6 }, end: { x: 558, y: y + 6 }, thickness: 0.6, color: rgb(0.85, 0.87, 0.9) });
-      y -= 6;
-      say(`${pt.role}: ${pt.name}${pt.email ? ' <' + pt.email + '>' : ''}`, { f: bold, size: 11 });
-      for (const [what, at, ip, ua] of pt.rows) {
-        say(`${what}: ${utc(at)}${ip ? '   ·   IP ' + ip : ''}${ua ? '   ·   ' + deviceOf(ua) : ''}`, { size: 9.5, x: 66, width: 492 });
-      }
-      y -= 6;
+    const firstSent = log.find((x) => x.e === 'sent' && x.h);
+    // The document: what, which, when.
+    const facts = [['Document', sign.title || ''], ['Status', 'Completed, ' + when(Date.now())]];
+    // The sender's own step goes here, not in a card of its own: it is one line.
+    if (started) facts.push(['Sent by', `${started.name || sign.by}${started.email ? ' <' + started.email + '>' : ''}`], ['Sent', when(started.at), [started.ip ? 'IP ' + started.ip : '', started.ua ? deviceOf(started.ua) : ''].filter(Boolean).join('  ·  ')]);
+    facts.push(['Reference', sign.ref || ''], ['Pages', `${before} signed page${before === 1 ? '' : 's'}, then this certificate`]);
+    const factRows = facts.map(([k, v, sub]) => ({ k, lines: wrap(v, k === 'Document' ? bold : font, 10.5, CW - 130), sub: sub ? wrap(sub, font, 8.5, CW - 130) : [] }));
+    const rowH = (r) => r.lines.length * 14 + r.sub.length * 11 + 4;
+    const factH = 14 + factRows.reduce((n, r) => n + rowH(r), 0) + 10;
+    box(M, y, CW, factH, soft, rule);
+    pill('Completed', M + CW - 86, y - 24);
+    let fy = y - 24;
+    for (const r of factRows) {
+      page.drawText(T(r.k), { x: M + 16, y: fy, size: 9.5, font, color: grey });
+      r.lines.forEach((l, i) => page.drawText(l, { x: M + 120, y: fy - i * 14, size: 10.5, font: r.k === 'Document' ? bold : font, color: ink }));
+      const sy = fy - (r.lines.length - 1) * 14 - 12;
+      r.sub.forEach((l, j) => page.drawText(l, { x: M + 120, y: sy - j * 11, size: 8.5, font, color: grey }));
+      fy -= rowH(r);
     }
-    y -= 6;
-    say('Times are recorded by the sender\'s Gmail script on Google\'s clock, except the last signature, timed from the signer\'s device as it was sent. IP addresses were looked up by each signer\'s browser. The finished file\'s own fingerprint (SHA-256) is in the email it comes with. Made by Quick Sign.', { size: 8.5, color: grey });
+    y -= factH + 18;
+
+    // Everyone, with each step: when, from which IP, on which device.
+    const parties = [];
+    log.filter((x) => x.e === 'inperson').forEach((x) => parties.push({ role: 'Signed in person', name: x.name, email: '', state: 'Signed', rows: [["Signed on the sender's phone", x.at, x.ip, x.ua]] }));
+    (sign.signers || []).forEach((s, i) => {
+      const mine = log.filter((x) => x.name === s.name && (x.e === 'sent' || x.e === 'opened' || x.e === 'signed'));
+      const email = (mine.find((x) => x.email) || {}).email || (i === sign.step - 1 ? sign.email : '');
+      const rows = mine.map((x) => [{ sent: 'Sent the link', opened: 'Opened', signed: 'Signed' }[x.e], x.at, x.ip, x.ua]);
+      if (i === sign.step - 1) rows.push(['Signed', Date.now(), me.ip, me.ua]);
+      parties.push({ role: `Signer ${i + 1}`, name: s.name, email, state: rows.some((r) => r[0] === 'Signed') ? 'Signed' : '', rows });
+    });
+    page.drawText('SIGNATURES', { x: M, y, size: 9, font: bold, color: grey });
+    y -= 14;
+    for (const pt of parties) {
+      const rows = pt.rows.map(([what, at, ip, ua]) => ({ what, at: when(at), sub: wrap([ip ? 'IP ' + ip : '', ua ? deviceOf(ua) : ''].filter(Boolean).join('  ·  '), font, 8.5, CW - 150) }));
+      const h = 14 + 11 + 17 + (pt.email ? 13 : 0) + 6 + rows.reduce((n, r) => n + 14 + r.sub.length * 11 + 4, 0) + 6;
+      ensure(h);
+      box(M, y, CW, h, null, rule);
+      let cy = y - 22;
+      page.drawText(T(pt.role.toUpperCase()), { x: M + 16, y: cy, size: 8, font: bold, color: grey });
+      cy -= 17;
+      page.drawText(T(pt.name), { x: M + 16, y: cy, size: 13, font: bold, color: ink });
+      if (pt.state) pill(pt.state, M + 16 + bold.widthOfTextAtSize(T(pt.name), 13) + 8, cy + 1);
+      if (pt.email) { cy -= 13; page.drawText(T(pt.email), { x: M + 16, y: cy, size: 9.5, font, color: grey }); }
+      cy -= 8;
+      for (const r of rows) {
+        cy -= 12;
+        page.drawText(T(r.what), { x: M + 16, y: cy, size: 9, font, color: grey });
+        page.drawText(T(r.at), { x: M + 134, y: cy, size: 9.5, font, color: ink });
+        r.sub.forEach((l) => { cy -= 11; page.drawText(l, { x: M + 134, y: cy, size: 8.5, font, color: grey }); });
+        cy -= 4;
+      }
+      y -= h + 8;
+    }
+
+    // Fingerprints and the seal.
+    const prints = [];
+    if (firstSent) prints.push(['Original document', firstSent.h]);
+    if (signedHash) prints.push(['Signed pages', signedHash]);
+    if (prints.length || sign.seal) {
+      ensure(34 + prints.length * 18 + (sign.seal ? 30 : 0));
+      y -= 10;
+      page.drawText('FINGERPRINTS (SHA-256)', { x: M, y, size: 9, font: bold, color: grey });
+      y -= 16;
+      for (const [k, v] of prints) {
+        page.drawText(T(k), { x: M, y, size: 9, font, color: grey });
+        page.drawText(T(v), { x: M + 120, y, size: 7.5, font: mono, color: ink });
+        y -= 16;
+      }
+      if (sign.seal) {
+        for (const l of wrap('Tamper seal: the finished file carries a digital signature over the whole file, so Adobe Reader shows it as altered if anything is changed after signing.', font, 9, CW)) { page.drawText(l, { x: M, y, size: 9, font, color: ink }); y -= 12; }
+        y -= 6;
+      }
+    }
+    const foot = `Times are in ${tz}, recorded by the sender's Gmail script on Google's clock, except the last signature, timed from the signer's device as it was sent. IP addresses were looked up by each signer's own browser. Any change to a file changes its fingerprint; the finished file's fingerprint is in the email it comes with. Made by Quick Sign.`;
+    const footLines = wrap(foot, font, 8, CW);
+    ensure(footLines.length * 10 + 16);
+    page.drawLine({ start: { x: M, y: y + 2 }, end: { x: M + CW, y: y + 2 }, thickness: 0.6, color: rule });
+    y -= 12;
+    for (const l of footLines) { page.drawText(l, { x: M, y, size: 8, font, color: grey }); y -= 10; }
     return doc.save();
   }
 
@@ -2988,7 +3067,7 @@
     if (!j || !j.ok) { toast(((j && j.error) || 'This signing link does not work') + '.', 10000); return; }
     const meta = { dep, key, who: String(j.signer && j.signer.key || ''), name: String(j.signer && j.signer.name || ''), by: String(j.by || 'The sender'),
       title: String(j.title || ''), step: j.step || 1, of: j.of || 1, signers: Array.isArray(j.signers) ? j.signers : [],
-      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true };
+      ref: String(j.ref || ''), email: String(j.signer && j.signer.email || ''), log: Array.isArray(j.log) ? j.log.slice(-60) : [], seal: j.seal === true, code, ask: String(j.ask || '').slice(0, 200), up: j.up === true, tz: String(j.tz || '').slice(0, 60) };
     await openPdf(fromB64(j.data), j.name || 'document.pdf', null, null, meta);
     if (!guide) toast(`${meta.by} asks you to sign ${meta.title}. There is nothing marked for you to sign: add your signature where it belongs, then tap Finish.`, 10000);
     else toast(`${meta.by} asks you to sign ${meta.title}. Tap each yellow box.`, 6000);
