@@ -506,6 +506,10 @@
 
   // The Inbox (2026-12-26): Sign in with Google (anyone he shares Quick Sign with: their own
   // Gmail, on their own phone), or a Gmail Apps Script (his own setup, unchanged).
+  const connectionCode = (cfg) => {
+    const url = String(cfg && cfg.url || '').trim(), key = String(cfg && cfg.token || '').trim();
+    return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url) && /^[A-Za-z0-9]{20,128}$/.test(key) ? url + '#' + key : '';
+  };
   function inboxCard() {
     const cfg = QS.getInbox();
     if (cfg && cfg.method === 'google') {
@@ -542,6 +546,17 @@
           }, 'wide'));
       }
       c.append(btn('Inbox connection settings', () => QS.openConnect(), 'wide'));
+      // BlueKeys sends leases through this script (2026-12-28): one code to paste there instead
+      // of typing the address and key. Format: <Web app URL ending /exec>#<private key>.
+      const code = connectionCode(cfg);
+      if (code) {
+        const b = btn('Copy connection code for BlueKeys', () => {
+          if (!confirm('This code lets BlueKeys send documents for signature from your Gmail and check on them. Paste it only into BlueKeys. Copy it?')) return;
+          copy(code, 'Copied. Paste it into BlueKeys');
+        }, 'wide');
+        b.id = 'copyBlueKeysCode';
+        c.append(b, p('Anyone with the code can send documents through your Gmail script. If it ever leaks, run newKey in the script, then connect Quick Sign and BlueKeys again.', 'set-text muted'));
+      }
       return c;
     }
     const c = card('Gmail Inbox',

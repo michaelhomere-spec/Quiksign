@@ -576,6 +576,19 @@ secret itself went in `X-QuickSign-Secret`.) Each callback is tried once; use
   one; it also unlocks a link locked by five wrong access codes).
 - `link` with `ref` (v13): the current signer's `link`, `signer`, `step`, `of`,
   `needsCode`, e.g. for a "Sign your lease" button. Only while it is `out`.
+- `fetch` with `ref` (v14): the finished copy again, for a caller that missed the
+  `completed` callback: `{ status: "done", name, sha256, pdf (base64), certificate,
+  test }`. It is read from the email it went out in (or its Drive copy), and given
+  back only if its SHA-256 is the one recorded when it finished. Before it is done:
+  `{ status, test }` and no PDF. The record lasts 60 days after it finished; after
+  that, and if that email was deleted, it says the copy was not found.
+
+**Connecting a system in one paste.** In Quick Sign, Settings → Gmail Inbox (when
+connected through a Gmail script) → **Copy connection code for BlueKeys** copies
+`<Web app URL>#<private key>`, for example
+`https://script.google.com/macros/s/AKfy...xyz/exec#0123...cdef`: the Web app URL
+ending `/exec`, `#`, then the key (64 letters and digits today). The system splits
+it at the `#`. If it ever leaks, run `newKey` in the script and connect again.
 
 With no Inbox email to reply to, the finished copy goes to the script owner's
 Gmail and to each signer, once each.
