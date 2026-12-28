@@ -177,6 +177,43 @@ https://michaelhomere-spec.github.io/Quiksign/#inbox=Lease%20-%20169%20Thomas%20
 - On a phone with the Quick Sign app, a link to
   `michaelhomere-spec.github.io/Quiksign/` opens in the app.
 - The PDF must still be attached: the Inbox finds documents by their attachment.
+- The same link works as a query: `https://michaelhomere-spec.github.io/Quiksign/?inbox=<file name>`
+  (2026-12-28). Put it behind a button in an HTML email where you can.
+- **An email sent through an AI's Gmail connector gets its links rewritten** into
+  `https://www.google.com/url?q=...` before it is sent (seen in his Gmail on
+  2026-12-27), and tapping such a link shows Google's "Redirect Notice". Emails
+  from the Gmail script, and test documents from Settings → Send yourself a
+  test, are not touched. An assistant that sends through such a connector can
+  leave the link out: Quick Sign finds the PDF in its Inbox by the subject.
+
+### Automatic updates of the Gmail script (script v12)
+
+From script v12 the script updates itself from this repository: every 6 hours,
+and whenever the app is opened (at most every 6 hours) or Settings → Automatic
+updates → Check for updates now is tapped. It writes the new `Code.gs` and the
+permissions from `apps-script/appsscript.json` (keeping your own time zone and
+web app settings), saves a version, and points your web app deployment at it,
+so the web app address never changes. Google keeps every earlier version.
+
+- **One-time setup** (Settings shows it with copy buttons): switch on the Apps
+  Script API at script.google.com/home/usersettings; show `appsscript.json` in
+  Project Settings and paste the manifest; paste the script; press Run and
+  allow; deploy a New version.
+- **What it can never do:** Google's permission screen. An update that needs a
+  new permission is written but not put in use: the web app keeps the version
+  before it, you get an email with the steps, and the timer puts it in use the
+  first time it runs after you allow (it cannot run before).
+- Updates come only from `main` of this repository, and only code that looks
+  like Quick Sign (its version line, `doGet`, `authorizeQuickSign`) is written.
+  Settings has an off switch.
+
+### Send yourself a test
+
+Settings → Send yourself a test: the app makes a small test PDF (your fields
+and a "Test Signer" who is also you) and your Gmail script emails it to you,
+with an **Open in Quick Sign** button and a `Signers:` line. Sign your part,
+tap Complete, and it comes back to you as the other signer, by email and, with
+your mobile number, by text: the whole path a signer sees, nobody else involved.
 
 A PDF shared into Quick Sign from another app (Share → Quick Sign), or opened
 with **Open a PDF**, gets the same guided signing; only Inbox documents have

@@ -75,6 +75,8 @@ An assistant (or anyone) emails a PDF to your Gmail with **QuickSign** in the su
 
 **Bulk send** (2026-12-26): one PDF, a separate copy for each person on a list (up to 25), each with their own link; Out for signing shows them as one group with how many signed. [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#bulk-send-one-pdf-a-separate-copy-for-each-person).
 
+**The Gmail script updates itself** (2026-12-28, script v12): after a one-time setup (Settings → Automatic updates), a merged change reaches your Apps Script within hours, with no pasting. Only Google's own permission screen, when an update needs something new, stays yours. Settings → Send yourself a test emails you a test document from your own Gmail. [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#automatic-updates-of-the-gmail-script-script-v12).
+
 **Tamper seal** (2026-12-26, free): when everyone has signed, the Gmail script seals the finished PDF with a digital signature over the whole file (its own key, kept in its own properties), so Adobe Reader shows it as altered if anything changes afterwards. [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#tamper-seal-free-self-made-certificate).
 
 **Sign now link** (2026-12-26): the email can carry `https://michaelhomere-spec.github.io/Quiksign/#inbox=<file name, URL-encoded>`. Tapping it opens that document straight in Quick Sign, ready to sign: the newest unsigned Inbox PDF with that file name (else that subject). The link holds only the file name; the Inbox key stays on the phone. Details: [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md#a-sign-now-link-in-the-email).

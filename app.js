@@ -3080,6 +3080,9 @@
   // on this phone. Opens the newest unsigned Inbox document whose file name matches, else
   // whose subject does; nothing matching opens the Inbox list and says so.
   const INBOX_LINK = /^#inbox=([^#]{1,600})$/;
+  // The same link as a query (2026-12-28): ?inbox=<file name>. Some mail apps and link checkers
+  // treat what follows # badly; the test email from his own script uses this form.
+  const INBOX_QUERY = /[?&]inbox=([^&#]{1,600})/;
   const linkWords = (s) => String(s || '').toLowerCase().replace(/^\s*(re|fwd?):\s*/g, '').replace(/^\s*quicksign:\s*/i, '').replace(/\.pdf$/i, '').replace(/\s+/g, ' ').trim();
   // Best match for the link's words: the file name exactly, then the subject exactly, then a
   // subject that contains them. Newest first within each (the list comes newest first).
@@ -3093,7 +3096,7 @@
     return list.find((it) => w.length >= 4 && linkWords(it.subject).includes(w)) || null;
   }
   function checkInboxLink() {
-    const m = location.hash.match(INBOX_LINK);
+    const m = location.hash.match(INBOX_LINK) || location.search.match(INBOX_QUERY);
     if (!m) return false;
     history.replaceState(null, '', location.pathname);
     let want = m[1];

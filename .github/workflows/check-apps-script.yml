@@ -27,3 +27,27 @@ jobs:
               catch (e) { bad++; console.log("::error file=apps-script/" + f + ",line=" + (e.lineNumber || 1) + "::Apps Script will refuse to save this: " + e.description); }
             }
             process.exit(bad ? 1 : 0);'
+      # The manifest lists the permissions explicitly (script v12, for updating itself), so
+      # Google no longer works them out from the code: a service used without its permission
+      # would fail in his account. Each service the code uses must have its scope listed.
+      - run: |
+          node -e '
+            const fs = require("fs");
+            const src = fs.readFileSync("apps-script/QuickSignInbox.gs", "utf8");
+            const man = JSON.parse(fs.readFileSync("apps-script/appsscript.json", "utf8"));
+            const have = new Set(man.oauthScopes || []);
+            const need = [
+              [/\bGmailApp\./, "https://mail.google.com/"],
+              [/\bDriveApp\./, "https://www.googleapis.com/auth/drive"],
+              [/\bUrlFetchApp\./, "https://www.googleapis.com/auth/script.external_request"],
+              [/\bScriptApp\.(newTrigger|getProjectTriggers)/, "https://www.googleapis.com/auth/script.scriptapp"],
+              [/\bSession\.getEffectiveUser\(/, "https://www.googleapis.com/auth/userinfo.email"],
+              [/script\.googleapis\.com/, "https://www.googleapis.com/auth/script.projects"],
+              [/\/deployments\//, "https://www.googleapis.com/auth/script.deployments"],
+              [/\bMailApp\./, "https://www.googleapis.com/auth/script.send_mail"]
+            ];
+            const missing = need.filter(([re, scope]) => re.test(src) && !have.has(scope)).map(([, scope]) => scope);
+            const unknown = ["SpreadsheetApp", "DocumentApp", "CalendarApp", "FormApp", "SlidesApp", "HtmlService", "ContactsApp"].filter((s) => new RegExp("\\b" + s + "\\.").test(src));
+            if (!man.webapp || man.runtimeVersion !== "V8") { console.log("::error file=apps-script/appsscript.json::the manifest needs runtimeVersion V8 and its webapp settings"); process.exit(1); }
+            if (missing.length || unknown.length) { console.log("::error file=apps-script/appsscript.json::missing permissions: " + missing.concat(unknown.map((u) => u + " (add its scope)")).join(", ")); process.exit(1); }
+            console.log("manifest covers every service the script uses");'

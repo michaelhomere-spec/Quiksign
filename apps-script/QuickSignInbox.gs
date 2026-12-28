@@ -50,6 +50,12 @@
  *     copy): the document, who signed and when, from which IP and device, and the
  *     fingerprints. (Added 2026-12-27.)
  *
+ *   - Updates itself (added 2026-12-28): from version 12, after a one-time setup, this script
+ *     takes new versions from Quick Sign's GitHub by itself (see "automatic updates" below).
+ *     One-time setup: switch on the Apps Script API (script.google.com/home/usersettings), show
+ *     appsscript.json (Project Settings) and paste apps-script/appsscript.json over it, paste
+ *     this file over Code.gs, press Run and allow, deploy a New version.
+ *
  * Updating an existing script (keeps the same Web app URL, so the app stays connected):
  *   1. Paste this file over the old code and Save.
  *   2. Press Run (authorizeQuickSign, the first function, is selected) and allow everything
@@ -74,7 +80,10 @@ function authorizeQuickSign() {
   DriveApp.getRootFolder().getName();
   UrlFetchApp.fetch('https://www.google.com/generate_204', { muteHttpExceptions: true });
   ScriptApp.getProjectTriggers();
-  Logger.log('Quick Sign has every permission it needs. You can close this and deploy a New version.');
+  ensureUpdater_();
+  let updates = 'Automatic updates are ready.';
+  try { scriptApi_('get', '/content'); } catch (e) { updates = 'Automatic updates are not ready: ' + updateHelp_(e && e.message || e).words; }
+  Logger.log('Quick Sign has every permission it needs. ' + updates + ' Now deploy a New version (Deploy, Manage deployments, Edit, New version).');
   return 'ok';
 }
 
@@ -86,7 +95,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 11;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27)
+const VERSION = 12;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -149,7 +158,7 @@ function doGet(e) {
   }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
-    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'), auth: authState_() });
+    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'), auth: authState_(), upd: servedState_() });
     if (p.action === 'sealcert') return json_(Object.assign({ ok: true }, sealInfo_()));
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
@@ -176,6 +185,9 @@ function doPost(e) {
     if (body.action === 'remind') return json_(Object.assign({ ok: true }, remind_(body)));
     if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
     if (body.action === 'textlink') return json_(Object.assign({ ok: true }, textLink_(body)));
+    if (body.action === 'update') { ensureUpdater_(); return json_({ ok: true, upd: update_({ url: body.url, force: body.force === true }) }); }
+    if (body.action === 'autoupdate') { PropertiesService.getScriptProperties().setProperty('AUTO_UPDATE', body.off === true ? 'off' : 'on'); return json_({ ok: true, upd: updateState_() }); }
+    if (body.action === 'selftest') return json_(Object.assign({ ok: true }, selfTest_(body)));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -542,13 +554,23 @@ function askSigner_(d, bytes, reminder) {
     'automatically. The PDF is attached so you can read it first. If you do not want to sign, the ' +
     'link also lets you decline and say why.' + (who.ch ? '\n\nYou will need the access code ' + d.by + ' gave you to open it.' : '') + '\n\nThis link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
   const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
-  const html = '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
-    '<p>Hello ' + esc(who.name) + ',</p>' +
-    '<p>' + esc(d.by) + (reminder ? ' is still waiting for you to sign <b>' : ' asks you to sign <b>') + esc(d.title) + '</b>.</p>' +
-    '<p><a href="' + esc(link) + '" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold">Review and sign</a></p>' +
-    '<p>It opens in your browser, no account needed. It takes you to each place you need to sign, and when you finish, the signed copy goes back automatically. The PDF is attached so you can read it first. If you do not want to sign, you can decline there and say why.</p>' +
-    (who.ch ? '<p><b>You will need the access code ' + esc(d.by) + ' gave you to open it.</b></p>' : '') +
-    '<p style="color:#6b7280;font-size:13px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days.</p></div>';
+  // A clear button in Quick Sign's own blue, the person and the document above it, and the
+  // address only as a small line under it (2026-12-28, his words: "should be like a button ...
+  // that looks like you were supposed to press it and it doesn't look creepy like a virus").
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate;overflow:hidden">' +
+    '<tr><td style="background:#1d4ed8;padding:14px 22px;color:#ffffff;font-size:13px;font-weight:bold;letter-spacing:1px">QUICK SIGN</td></tr>' +
+    '<tr><td style="padding:22px">' +
+    '<p style="margin:0 0 6px">Hello ' + esc(who.name) + ',</p>' +
+    '<p style="margin:0 0 14px"><b>' + esc(d.by) + '</b>' + (reminder ? ' is still waiting for you to sign:' : ' asks you to sign:') + '</p>' +
+    '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin:0 0 18px;font-weight:bold;font-size:16px;color:#0f172a">' + esc(d.title) + '</div>' +
+    '<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:10px;background:#1d4ed8">' +
+    '<a href="' + esc(link) + '" style="display:inline-block;padding:14px 30px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:17px;border-radius:10px;background:#1d4ed8">Review and sign</a>' +
+    '</td></tr></table>' +
+    '<p style="margin:16px 0 0;color:#475569;font-size:14px">It opens in your browser. No account or app needed. It takes you to each place you need to sign, and the signed copy goes back by itself. The PDF is attached so you can read it first. If you do not want to sign, you can decline there.</p>' +
+    (who.ch ? '<p style="margin:12px 0 0"><b>You will need the access code ' + esc(d.by) + ' gave you to open it.</b></p>' : '') +
+    '<p style="margin:16px 0 0;color:#94a3b8;font-size:12px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days. If the button does not open, copy this address into your browser:<br><span style="word-break:break-all;color:#64748b">' + esc(link) + '</span></p>' +
+    '</td></tr></table></div>';
   const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
   const sent = GmailApp.createDraft(who.email, subject, plain, { htmlBody: html, attachments: [blob] }).send();
   d.m = sent.getId();
@@ -1393,4 +1415,197 @@ function sealOrKeep_(d, bytes) {
     if (d) logEv_(d, { e: 'notsealed', reason: String(e && e.message || e).slice(0, 160) });
     return bytes;
   }
+}
+
+/* ===================== automatic updates (2026-12-28) ===================== */
+// His words: "why do I have to keep on posting a new script in Google?". After a one-time
+// setup (the manifest below, with the two permissions this needs, and the Apps Script API
+// switched on in his Google account), this script updates itself from Quick Sign's GitHub:
+// every 6 hours, and whenever the app sees a newer version. It writes the new code, saves a
+// version and points the web app at it, so the web app address never changes.
+// What it can never do: Google's permission screen. An update that needs a new permission
+// is written but not used: the web app keeps running the version before it, and you are
+// emailed the page to allow it; the next run after you allow puts it in use.
+
+const UPDATE_BASE = 'https://raw.githubusercontent.com/michaelhomere-spec/Quiksign/main/apps-script/';
+const UPDATE_EVERY_HOURS = 6;
+const SCRIPT_API = 'https://script.googleapis.com/v1/projects/';
+
+/** The timer's own handler (every 6 hours). */
+function autoUpdate() {
+  try { update_({ timer: true }); } catch (e) { /* written to UPDATE_LAST */ }
+}
+
+function ensureUpdater_() {
+  try {
+    if (ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'autoUpdate'; })) return true;
+    ScriptApp.newTrigger('autoUpdate').timeBased().everyHours(UPDATE_EVERY_HOURS).create();
+    return true;
+  } catch (e) { return false; }
+}
+
+// The web app (a deployed version) says which version it runs, so the timer (the current
+// code) can tell whether the web app is behind.
+function servedState_() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('SERVED_V') !== String(VERSION)) props.setProperty('SERVED_V', String(VERSION));
+    return updateState_();
+  } catch (e) { return null; }
+}
+
+function updateState_() {
+  const props = PropertiesService.getScriptProperties();
+  let last = null, pending = null;
+  try { last = JSON.parse(props.getProperty('UPDATE_LAST') || 'null'); } catch (e) { last = null; }
+  try { pending = JSON.parse(props.getProperty('UPDATE_PENDING') || 'null'); } catch (e) { pending = null; }
+  return { on: props.getProperty('AUTO_UPDATE') !== 'off', served: Number(props.getProperty('SERVED_V') || VERSION), last: last, pending: pending };
+}
+
+function updateLast_(o) {
+  o.at = Date.now();
+  PropertiesService.getScriptProperties().setProperty('UPDATE_LAST', JSON.stringify(o));
+  return o;
+}
+
+function fetchText_(url) {
+  const res = UrlFetchApp.fetch(url + '?t=' + Date.now(), { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('GitHub answered ' + res.getResponseCode() + ' for ' + url.split('/').pop());
+  return res.getContentText();
+}
+
+function scriptApi_(method, path, body) {
+  const opts = { method: method, contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } };
+  if (body) opts.payload = JSON.stringify(body);
+  const res = UrlFetchApp.fetch(SCRIPT_API + ScriptApp.getScriptId() + path, opts);
+  const code = res.getResponseCode();
+  let j = {};
+  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { j = {}; }
+  if (code >= 200 && code < 300) return j;
+  throw new Error(String(j && j.error && j.error.message || ('the Apps Script API answered ' + code)));
+}
+
+/** What went wrong, in words, and what to do about it. */
+function updateHelp_(msg) {
+  const s = String(msg || '');
+  if (/has not enabled the Apps Script API|usersettings/i.test(s)) return { need: 'api', words: 'Turn on the Apps Script API: open script.google.com/home/usersettings and switch "Google Apps Script API" on. Then Quick Sign updates itself.' };
+  const link = s.match(/https:\/\/console\.(?:developers|cloud)\.google\.com\/\S+/);
+  if (/has not been used in project|is disabled/i.test(s) && link) return { need: 'enable', url: link[0], words: 'Google says the Apps Script API is off for this script. Open this page and press Enable: ' + link[0] };
+  if (/insufficient authentication scopes|insufficient permission|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(s)) return { need: 'manifest', words: 'Your script is missing the Quick Sign manifest (appsscript.json, with the update permissions). Quick Sign Settings, Automatic updates, shows the one-time steps.' };
+  if (/permission/i.test(s)) return { need: 'auth', words: PERMISSION_FIX };
+  return { need: '', words: s.slice(0, 300) };
+}
+
+function ownDeployId_() {
+  const props = PropertiesService.getScriptProperties();
+  const saved = props.getProperty('DEPLOY_ID');
+  if (saved) return saved;
+  const m = String(ScriptApp.getService().getUrl() || '').match(/\/s\/([\w-]+)\/exec/);
+  if (m) return m[1];
+  throw new Error('Quick Sign does not know your web app address yet: open Quick Sign\'s Settings once, then it can update');
+}
+
+/**
+ * Brings the script up to the newest Quick Sign version on GitHub. opts.url (from the app) is
+ * the web app address the app uses, which names the deployment to update; opts.force runs it
+ * even when automatic updates are off; opts.timer says the timer runs it (the current code,
+ * which only runs at all once Google has every permission that code asks for).
+ */
+function update_(opts) {
+  opts = opts || {};
+  const props = PropertiesService.getScriptProperties();
+  if (opts.url) { try { props.setProperty('DEPLOY_ID', linkBase_(opts.url)); } catch (e) { /* not a web app address */ } }
+  if (props.getProperty('AUTO_UPDATE') === 'off' && !opts.force) return updateState_();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return updateState_();
+  try {
+    const served = Number(props.getProperty('SERVED_V') || VERSION);
+    const code = fetchText_(UPDATE_BASE + 'QuickSignInbox.gs');
+    const latest = Number((code.match(/^const VERSION = (\d+);/m) || [])[1] || 0);
+    if (!latest || code.indexOf('function doGet(') < 0 || code.indexOf('function authorizeQuickSign(') < 0) {
+      updateLast_({ ok: false, words: 'The update on GitHub did not look like Quick Sign, so nothing changed.' });
+      return updateState_();
+    }
+    let pending = null;
+    try { pending = JSON.parse(props.getProperty('UPDATE_PENDING') || 'null'); } catch (e) { pending = null; }
+    if (latest <= served && !pending) { updateLast_({ ok: true, upToDate: true, latest: latest }); return updateState_(); }
+    const manifest = JSON.parse(fetchText_(UPDATE_BASE + 'appsscript.json'));
+
+    // The project as it is: one code file (this one) and the manifest.
+    const files = scriptApi_('get', '/content').files || [];
+    const codeFiles = files.filter(function (f) { return f.type === 'SERVER_JS'; });
+    const mine = codeFiles.length === 1 ? codeFiles[0] : codeFiles.filter(function (f) { return /function authorizeQuickSign\(/.test(f.source || ''); })[0];
+    if (!mine) throw new Error('Your script has more than one code file, so Quick Sign could not tell which one to update. Keep only Code.gs.');
+    const man = files.filter(function (f) { return f.name === 'appsscript' && f.type === 'JSON'; })[0];
+    let cur = {};
+    try { cur = JSON.parse(man ? man.source : '{}'); } catch (e) { cur = {}; }
+    // His own time zone and web app settings stay; the permissions come from Quick Sign.
+    const want = Object.assign({}, manifest, { timeZone: cur.timeZone || manifest.timeZone, webapp: cur.webapp || manifest.webapp });
+    const added = (want.oauthScopes || []).filter(function (s) { return (cur.oauthScopes || []).indexOf(s) < 0; });
+    if (mine.source !== code || JSON.stringify(cur) !== JSON.stringify(want)) {
+      mine.source = code;
+      const text = JSON.stringify(want, null, 2);
+      if (man) man.source = text; else files.push({ name: 'appsscript', type: 'JSON', source: text });
+      scriptApi_('put', '/content', { files: files });
+    }
+
+    // A new permission: only Google's screen can give it. The web app stays on the version it
+    // runs; the timer (the code just written) runs only once you have allowed it, and then
+    // puts it in use.
+    if (added.length || (pending && pending.v === latest && !opts.timer)) {
+      if (!pending || pending.v !== latest) {
+        const auth = authState_();
+        props.setProperty('UPDATE_PENDING', JSON.stringify({ v: latest, scopes: added, at: Date.now() }));
+        try {
+          const owner = String(Session.getEffectiveUser().getEmail() || '');
+          if (owner) GmailApp.sendEmail(owner, 'Quick Sign: an update needs your OK',
+            'Quick Sign has an update (version ' + latest + ') that needs Google\'s permission for something new. Until you allow it, Quick Sign keeps working as before (reminders pause).\n\n' +
+            (auth && auth.url ? 'Allow it here: ' + auth.url + '\n\nOr: ' : '') + 'open your Quick Sign script at script.google.com, tap Run (authorizeQuickSign is picked), then Review permissions, your account, Advanced, Go to Quick Sign (unsafe), Allow. The update then goes in by itself within 6 hours.');
+        } catch (e) { /* the app's Settings says it too */ }
+      }
+      updateLast_({ ok: true, waiting: true, latest: latest, words: 'An update needs your OK in Google first (new permission). Until then Quick Sign keeps working as before.' });
+      return updateState_();
+    }
+
+    const ver = scriptApi_('post', '/versions', { description: 'Quick Sign version ' + latest + ' (automatic update)' });
+    scriptApi_('put', '/deployments/' + ownDeployId_(), {
+      deploymentConfig: { scriptId: ScriptApp.getScriptId(), versionNumber: ver.versionNumber, manifestFileName: 'appsscript', description: 'Quick Sign version ' + latest }
+    });
+    props.setProperty('SERVED_V', String(latest));
+    props.deleteProperty('UPDATE_PENDING');
+    updateLast_({ ok: true, updated: true, from: served, latest: latest });
+    return updateState_();
+  } catch (e) {
+    const help = updateHelp_(e && e.message || e);
+    updateLast_({ ok: false, need: help.need, url: help.url || '', words: help.words });
+    return updateState_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ===================== a test document, from your own Gmail (2026-12-28) ===================== */
+// His words: "can you send me another test". A test sent through an AI's Gmail connector had
+// its link rewritten into a google.com redirect, which shows Google's "Redirect Notice". This
+// one is sent by your own Gmail script: a test PDF the app made, to you, with a button.
+function selfTest_(body) {
+  const owner = String(Session.getEffectiveUser().getEmail() || '');
+  if (!owner) throw new Error('Could not tell your email address');
+  const name = String(body.name || 'Quick Sign test.pdf').replace(/[\\/:*?"<>|\r\n]/g, '-').slice(0, 120);
+  const signer = String(body.signer || 'Test Signer').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 60) || 'Test Signer';
+  let phone = String(body.phone || '').replace(/\D/g, '');
+  if (phone.length === 11 && phone.charAt(0) === '1') phone = phone.slice(1);
+  if (phone && !/^[2-9]\d{2}[2-9]\d{6}$/.test(phone)) throw new Error('Not a US mobile number');
+  const link = APP_URL + '?inbox=' + encodeURIComponent(name);
+  const signersLine = 'Signers: ' + signer + ' <' + owner + '>' + (phone ? ' ' + phone : '');
+  const plain = 'This is a Quick Sign test document. It went only to you.\n\nOpen it in Quick Sign: ' + link + '\n\n' + signersLine + '\n';
+  const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
+    '<p>This is a Quick Sign test document. It went only to you.</p>' +
+    '<p><a href="' + esc(link) + '" style="display:inline-block;background:#1d4ed8;color:#ffffff;text-decoration:none;padding:13px 26px;border-radius:10px;font-weight:bold;font-size:16px">Open in Quick Sign</a></p>' +
+    '<p style="color:#475569;font-size:14px">Sign your part, then tap Complete: it goes to "' + esc(signer) + '" (you)' + (phone ? ', by email and by text' : ', by email') + ', so you see what a signer sees.</p>' +
+    '<p style="color:#94a3b8;font-size:12px">' + esc(signersLine) + '</p></div>';
+  const pdf = Utilities.newBlob(pdfBytes_(body.pdf), 'application/pdf', name);
+  GmailApp.sendEmail(owner, SUBJECT_WORD + ': Test document', plain, { htmlBody: html, attachments: [pdf] });
+  return { to: owner, name: name };
 }
