@@ -1,9 +1,10 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v41';
+const VERSION = 'v42';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
+const SITE_PATH = new URL('./site/', self.location.href).pathname;
 const SHELL = [
   './', './index.html', './app.js', './tools.js', './gmail.js', './drive.js', './style.css', './manifest.json',
   './vendor/pdf.min.js', './vendor/pdf.worker.min.js', './vendor/pdf-lib.min.js',
@@ -81,6 +82,9 @@ self.addEventListener('fetch', (e) => {
   }
 
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  // The product website (site/, 2026-12-28) is a plain page of its own: never cached here and
+  // never answered with the app's screen when offline.
+  if (url.pathname.startsWith(SITE_PATH)) return;
 
   // Network first so updates show up; cache when offline.
   e.respondWith((async () => {
