@@ -95,7 +95,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 15;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28), 15 = old records removed on the 12-hour timer too (2026-12-28)
+const VERSION = 16;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28), 15 = old records removed on the 12-hour timer too (2026-12-28), 16 = the free SignWell features: field rules, groups, checks, expiry, redirect, pass a turn, email code, public links, logo and reply-to, Spanish and Portuguese (2026-12-28)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -156,9 +156,14 @@ function doGet(e) {
     try { return json_(Object.assign({ ok: true }, signerGet_(p.t, p))); }
     catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
   }
+  // A public signing link (v16): what it is, before anyone gives their name.
+  if (p.action === 'pget') {
+    try { return json_(Object.assign({ ok: true }, publicGet_(p.p))); }
+    catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
+  }
   if (!authorized_(p.token)) return json_({ ok: false, error: 'unauthorized' });
   try {
-    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'), auth: authState_(), upd: servedState_() });
+    if (p.action === 'ping') return json_({ ok: true, email: Session.getEffectiveUser().getEmail(), v: VERSION, text: !!textConfig_(), seal: !PropertiesService.getScriptProperties().getProperty('SEAL_OFF'), auth: authState_(), upd: servedState_(), brand: brandOf_() });
     if (p.action === 'sealcert') return json_(Object.assign({ ok: true }, sealInfo_()));
     if (p.action === 'list') return json_({ ok: true, items: list_() });
     if (p.action === 'get') return json_(Object.assign({ ok: true }, get_(p.id)));
@@ -172,8 +177,10 @@ function doGet(e) {
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: 'bad request' }); }
-  if (body.action === 'sdone' || body.action === 'sdecline' || body.action === 'sconsent') {
-    try { return json_(Object.assign({ ok: true }, body.action === 'sdone' ? signerDone_(body) : body.action === 'sconsent' ? signerConsent_(body) : signerDecline_(body))); }
+  // What a signer's own link can do (their key is the permission), and a public link's start.
+  const OPEN_ACTIONS = { sdone: signerDone_, sdecline: signerDecline_, sconsent: signerConsent_, scode: signerCode_, sverify: signerVerify_, sreassign: signerReassign_, pstart: publicStart_ };
+  if (OPEN_ACTIONS[body.action]) {
+    try { return json_(Object.assign({ ok: true }, OPEN_ACTIONS[body.action](body))); }
     catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
   }
   if (!authorized_(body.token)) return json_({ ok: false, error: 'unauthorized' });
@@ -185,6 +192,10 @@ function doPost(e) {
     if (body.action === 'remind') return json_(Object.assign({ ok: true }, remind_(body)));
     if (body.action === 'link') return json_(Object.assign({ ok: true }, link_(body)));
     if (body.action === 'fetch') return json_(Object.assign({ ok: true }, fetch_(body)));
+    if (body.action === 'publish') return json_(Object.assign({ ok: true }, publish_(body)));
+    if (body.action === 'unpublish') return json_(Object.assign({ ok: true }, unpublish_(body)));
+    if (body.action === 'pstatus') return json_(Object.assign({ ok: true }, publicStatus_(body)));
+    if (body.action === 'brand') return json_(Object.assign({ ok: true }, brand_(body)));
     if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
     if (body.action === 'textlink') return json_(Object.assign({ ok: true }, textLink_(body)));
     if (body.action === 'update') { ensureUpdater_(); return json_({ ok: true, upd: update_({ url: body.url, force: body.force === true }) }); }
@@ -348,6 +359,10 @@ function signerList_(next) {
     const key = String(x.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) || 'signer' + (idx + 1);
     const name = String(x.name || key || email).replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
     const out = { key: key, name: name, email: email };
+    // A one-time code by email before the document opens (v16): verify: "email".
+    if (x && x.verify === 'email') out.ve = 1;
+    else if (x && x.verify != null && x.verify !== '' && x.verify !== false) throw new Error('verify can only be "email" (a code by text is not offered): ' + name);
+    if (x && x.lang && LANGS[x.lang]) out.ln = x.lang;
     const ask = String(x && x.ask || '').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 200);
     if (ask) out.ask = ask;
     // An access code the signer must type before the PDF opens (optional): kept only as a
@@ -379,7 +394,39 @@ function signerList_(next) {
 const FIELD_TYPES = { signature: 'sig', sig: 'sig', initials: 'init', initial: 'init', init: 'init', date: 'date', text: 'text',
   checkbox: 'check', check: 'check', dropdown: 'choice', select: 'choice', choice: 'choice' };
 const MAX_FIELDS = 150;
-function fieldList_(fields, signers) {
+const VALIDATIONS = { number: 1, letters: 1, email: 1, phone: 1, zip: 1 };
+const AUTOFILL = { name: 1, email: 1, phone: 1, company: 1, title: 1, address: 1 };
+const LANGS = { en: 1, es: 1, pt: 1 };
+// A rule on another field (v16): { field: "<id>", checked: true|false } or { field, equals: "Dog" }
+// or { field, filled: true|false }.
+function ruleOf_(r, i, what) {
+  if (r == null) return null;
+  if (typeof r !== 'object' || !/^[A-Za-z0-9_-]{1,40}$/.test(String(r.field || ''))) throw new Error('Field ' + (i + 1) + ': ' + what + ' needs { field: "<id>", checked | equals | filled }');
+  const out = { f: String(r.field) };
+  if (r.checked === true || r.checked === false) out.c = r.checked;
+  else if (r.equals != null && String(r.equals).trim()) out.e = String(r.equals).replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  else if (r.filled === true || r.filled === false) out.fl = r.filled;
+  else throw new Error('Field ' + (i + 1) + ': ' + what + ' needs checked, equals or filled');
+  return out;
+}
+/** Groups of checkboxes (v16): { id, min, max }; max 1 is pick one. */
+function groupList_(groups) {
+  if (groups == null) return [];
+  if (!Array.isArray(groups) || groups.length > 30) throw new Error('groups must be a list of at most 30');
+  const seen = {};
+  return groups.map(function (g, i) {
+    const id = String(g && g.id || '');
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || seen[id]) throw new Error('Group ' + (i + 1) + ': needs its own id (letters, numbers, - or _)');
+    seen[id] = 1;
+    const min = g.min == null ? 0 : Number(g.min), max = g.max == null ? 1 : Number(g.max);
+    if (!(min >= 0 && max >= 1 && min <= max && Math.floor(min) === min && Math.floor(max) === max && max <= 50)) throw new Error('Group ' + id + ': min and max are whole numbers, 0 <= min <= max, max >= 1');
+    const out = { i: id, mn: min, mx: max };
+    const label = String(g.label || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+    if (label) out.l = label;
+    return out;
+  });
+}
+function fieldList_(fields, signers, groups) {
   if (fields == null) return [];
   if (!Array.isArray(fields)) throw new Error('fields must be a list');
   if (fields.length > MAX_FIELDS) throw new Error('At most ' + MAX_FIELDS + ' fields');
@@ -389,7 +436,7 @@ function fieldList_(fields, signers) {
     return Math.round(n * 100) / 100;
   };
   const words = function (v, max) { return String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim().slice(0, max); };
-  return fields.map(function (f, i) {
+  const list = fields.map(function (f, i) {
     f = f || {};
     const k = FIELD_TYPES[String(f.type || '').toLowerCase()];
     if (!k) throw new Error('Field ' + (i + 1) + ': type must be signature, initials, date, text, checkbox or dropdown');
@@ -407,8 +454,59 @@ function fieldList_(fields, signers) {
       if (!opts.length) throw new Error('Field ' + (i + 1) + ': a dropdown needs options');
       out.n = opts;
     }
+    // v16: an id other fields can name, rules, a checkbox group, a check on what is typed,
+    // autofill from the signer's own details, and a signing date the signer cannot change.
+    if (f.id != null && f.id !== '') {
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(f.id))) throw new Error('Field ' + (i + 1) + ': id is 1 to 40 letters, numbers, - or _');
+      out.id = String(f.id);
+    }
+    const sh = ruleOf_(f.showIf, i, 'showIf'), rq = ruleOf_(f.requireIf, i, 'requireIf');
+    if (sh) out.sh = sh;
+    if (rq) out.rq = rq;
+    if (f.group != null && f.group !== '') {
+      if (k !== 'check') throw new Error('Field ' + (i + 1) + ': only a checkbox can be in a group');
+      out.gr = String(f.group);
+    }
+    if (f.validate != null && f.validate !== '') {
+      if (k !== 'text') throw new Error('Field ' + (i + 1) + ': only a text field can be checked');
+      if (typeof f.validate === 'string') {
+        if (!VALIDATIONS[f.validate]) throw new Error('Field ' + (i + 1) + ': validate is number, letters, email, phone, zip or { pattern, message }');
+        out.va = f.validate;
+      } else {
+        const pat = String(f.validate.pattern || '');
+        if (!pat || pat.length > 200) throw new Error('Field ' + (i + 1) + ': a pattern is 1 to 200 characters');
+        try { new RegExp(pat); } catch (e) { throw new Error('Field ' + (i + 1) + ': the pattern is not a valid regular expression'); }
+        out.va = { p: pat, m: words(f.validate.message, 120) || 'That is not in the right form' };
+      }
+    }
+    if (f.autofill != null && f.autofill !== '') {
+      if (k !== 'text' || !AUTOFILL[f.autofill]) throw new Error('Field ' + (i + 1) + ': autofill is name, email, phone, company, title or address, on a text field');
+      out.af = f.autofill;
+    }
+    if (k === 'date' && f.editable === true) out.ed = 1; // a signing date is locked unless the sender says otherwise
     return out;
   });
+  // Rules name fields of the same signer, never the field itself; groups are declared.
+  const byId = {}, gs = {};
+  list.forEach(function (f) { if (f.id) { if (byId[f.id]) throw new Error('Two fields have the id ' + f.id); byId[f.id] = f; } });
+  (groups || []).forEach(function (g) { gs[g.i] = g; });
+  list.forEach(function (f, i) {
+    [['sh', 'showIf'], ['rq', 'requireIf']].forEach(function (r) {
+      if (!f[r[0]]) return;
+      const t = byId[f[r[0]].f];
+      if (!t) throw new Error('Field ' + (i + 1) + ': ' + r[1] + ' names no field with id ' + f[r[0]].f);
+      if (t === f) throw new Error('Field ' + (i + 1) + ': ' + r[1] + ' cannot name the field itself');
+      if (t.s !== f.s) throw new Error('Field ' + (i + 1) + ': ' + r[1] + ' must name a field of the same signer');
+    });
+    if (f.gr && !gs[f.gr]) throw new Error('Field ' + (i + 1) + ': no group with id ' + f.gr);
+  });
+  (groups || []).forEach(function (g) {
+    const members = list.filter(function (f) { return f.gr === g.i; });
+    if (!members.length) throw new Error('Group ' + g.i + ' has no checkboxes');
+    if (members.some(function (f) { return f.s !== members[0].s; })) throw new Error('Group ' + g.i + ': its checkboxes must all be one signer\'s');
+    if (g.mn > members.length) throw new Error('Group ' + g.i + ': min is more than its ' + members.length + ' checkboxes');
+  });
+  return list;
 }
 function saveFields_(ref, list) {
   if (!list.length) return;
@@ -420,6 +518,42 @@ function loadFields_(ref) {
   try { const raw = PropertiesService.getScriptProperties().getProperty('F:' + ref); return raw ? JSON.parse(raw) : []; } catch (e) { return []; }
 }
 const signLink_ = function (d) { return APP_URL + '#sign=' + d.base + '~' + d.key; };
+const MAX_EXPIRY_DAYS = 30;
+// The request options a route and a public link share (v16).
+function applyOptions_(d, o) {
+  ['rd', 'ra', 'ln', 'lg', 'rt'].forEach(function (k) { if (o[k] != null) d[k] = o[k]; });
+  if (o.g && o.g.length) d.g = o.g;
+  if (o.xd) { d.xd = o.xd; d.exp = Date.now() + o.xd * 86400000; }
+}
+function requestOptions_(body) {
+  const o = {};
+  if (body.expiresInDays != null && body.expiresInDays !== '') {
+    const n = Number(body.expiresInDays);
+    if (!(n >= 1 && n <= MAX_EXPIRY_DAYS && Math.floor(n) === n)) throw new Error('expiresInDays is a whole number from 1 to ' + MAX_EXPIRY_DAYS);
+    o.xd = n;
+  }
+  const url = function (v, what) {
+    const u = String(v || '').trim();
+    if (!u) return '';
+    if (!/^https:\/\/[^\s"<>]+$/.test(u) || u.length > 300) throw new Error(what + ' must be an https address of 300 characters at most');
+    return u;
+  };
+  if (body.redirect) {
+    const rd = { d: url(body.redirect.done, 'redirect.done'), x: url(body.redirect.declined, 'redirect.declined') };
+    if (rd.d || rd.x) o.rd = rd;
+  }
+  if (body.reassign === true) o.ra = true;
+  if (body.lang != null && body.lang !== '') { if (!LANGS[body.lang]) throw new Error('lang is en, es or pt'); o.ln = body.lang; }
+  const b = brandOf_();
+  const lg = url(body.logo, 'logo') || b.logo;
+  if (lg) o.lg = lg;
+  const rt = String(body.replyTo || '').trim() || b.replyTo;
+  if (rt) { if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(rt)) throw new Error('replyTo is not an email address'); o.rt = rt; }
+  o.g = groupList_(body.groups);
+  return o;
+}
+// Expired: past the sender's date (v16), or 30 days since the link was sent.
+function expired_(d) { return d.exp ? Date.now() > d.exp : Date.now() - d.sentAt > ROUTE_DAYS * 86400000; }
 
 function codeHash_(salt, code) { return sha_(Utilities.newBlob(salt + ':' + String(code).trim().toLowerCase()).getBytes()); }
 
@@ -573,9 +707,10 @@ function docByKey_(key) {
   if (d.status === 'declined') throw new Error('This document was declined');
   if (d.status !== 'out' || d.key !== key) throw new Error('This signing link has been used or has expired');
   if (d.locked) throw new Error('Too many wrong codes. This link is locked: ask ' + d.by + ' to send it again');
-  if (Date.now() - d.sentAt > ROUTE_DAYS * 86400000) {
+  if (expired_(d)) {
     props.deleteProperty('K:' + key);
     d.status = 'expired'; logEv_(d, { e: 'expired', i: d.i }); saveDoc_(d);
+    callback_(d, 'expired', { step: d.i + 1, of: d.s.length });
     throw new Error('This signing link has expired');
   }
   return d;
@@ -589,9 +724,10 @@ function forgetOld_() {
     if (k.indexOf('D:') !== 0) return;
     let d;
     try { d = JSON.parse(all[k]); } catch (e) { props.deleteProperty(k); return; }
-    if (d.status === 'out' && Date.now() - d.sentAt > ROUTE_DAYS * 86400000) {
+    if (d.status === 'out' && expired_(d)) {
       props.deleteProperty('K:' + d.key);
       d.status = 'expired'; logEv_(d, { e: 'expired', i: d.i }); saveDoc_(d);
+      callback_(d, 'expired', { step: d.i + 1, of: d.s.length });
     } else if (d.status !== 'out' && Date.now() - (d.last || d.at) > KEEP_DONE_DAYS * 86400000) {
       props.deleteProperty(k);
       props.deleteProperty('F:' + k.slice(2));
@@ -603,37 +739,108 @@ function forgetOld_() {
 function askSigner_(d, bytes, reminder) {
   const who = d.s[d.i];
   const link = signLink_(d);
-  const subject = (d.t ? 'TEST: ' : '') + (reminder ? 'Reminder: please sign: ' : 'Please sign: ') + d.title;
-  const plain = 'Hello ' + who.name + ',\n\n' + d.by + (reminder ? ' is still waiting for you to sign "' : ' asks you to sign "') + d.title + '".\n\n' +
-    'Sign it here (it opens in your browser, no account needed):\n' + link + '\n\n' +
-    'The link takes you to each place you need to sign. When you finish, the signed copy goes back ' +
-    'automatically. The PDF is attached so you can read it first. If you do not want to sign, the ' +
-    'link also lets you decline and say why.' + (who.ch ? '\n\nYou will need the access code ' + d.by + ' gave you to open it.' : '') + '\n\nThis link is only for you and works once, for ' + ROUTE_DAYS + ' days.';
+  const W = function (k, v) { return w_(d, k, v); };
+  const subject = (d.t ? 'TEST: ' : '') + W(reminder ? 'remind' : 'please') + d.title;
+  const lasts = d.exp ? W('until', { date: dateWords_(d, d.exp) }) : W('once', { days: ROUTE_DAYS });
+  const plain = W('hello', { n: who.name }) + '\n\n' + d.by + ' ' + W(reminder ? 'waits' : 'asks') + ' "' + d.title + '"\n\n' +
+    W('plainSign') + '\n' + link + '\n\n' + W('how') + (who.ch ? '\n\n' + W('code', { by: d.by }) : '') + (who.ve ? '\n\n' + W('verify') : '') + '\n\n' + lasts;
   const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
   // A clear button in Quick Sign's own blue, the person and the document above it, and the
   // address only as a small line under it (2026-12-28, his words: "should be like a button ...
   // that looks like you were supposed to press it and it doesn't look creepy like a virus").
   const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;border:1px solid #e2e8f0;border-radius:12px;border-collapse:separate;overflow:hidden">' +
-    '<tr><td style="background:#1d4ed8;padding:14px 22px;color:#ffffff;font-size:13px;font-weight:bold;letter-spacing:1px">QUICK SIGN</td></tr>' +
+    headerHtml_(d) +
     '<tr><td style="padding:22px">' +
-    '<p style="margin:0 0 6px">Hello ' + esc(who.name) + ',</p>' +
-    '<p style="margin:0 0 14px"><b>' + esc(d.by) + '</b>' + (reminder ? ' is still waiting for you to sign:' : ' asks you to sign:') + '</p>' +
+    '<p style="margin:0 0 6px">' + esc(W('hello', { n: who.name })) + '</p>' +
+    '<p style="margin:0 0 14px"><b>' + esc(d.by) + '</b> ' + esc(W(reminder ? 'waits' : 'asks')) + '</p>' +
     '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin:0 0 18px;font-weight:bold;font-size:16px;color:#0f172a">' + esc(d.title) + '</div>' +
     '<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:10px;background:#1d4ed8">' +
-    '<a href="' + esc(link) + '" style="display:inline-block;padding:14px 30px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:17px;border-radius:10px;background:#1d4ed8">Review and sign</a>' +
+    '<a href="' + esc(link) + '" style="display:inline-block;padding:14px 30px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:17px;border-radius:10px;background:#1d4ed8">' + esc(W('button')) + '</a>' +
     '</td></tr></table>' +
-    '<p style="margin:16px 0 0;color:#475569;font-size:14px">It opens in your browser. No account or app needed. It takes you to each place you need to sign, and the signed copy goes back by itself. The PDF is attached so you can read it first. If you do not want to sign, you can decline there.</p>' +
-    (who.ch ? '<p style="margin:12px 0 0"><b>You will need the access code ' + esc(d.by) + ' gave you to open it.</b></p>' : '') +
-    '<p style="margin:16px 0 0;color:#94a3b8;font-size:12px">This link is only for you and works once, for ' + ROUTE_DAYS + ' days. If the button does not open, copy this address into your browser:<br><span style="word-break:break-all;color:#64748b">' + esc(link) + '</span></p>' +
+    '<p style="margin:16px 0 0;color:#475569;font-size:14px">' + esc(W('how')) + '</p>' +
+    (who.ch ? '<p style="margin:12px 0 0"><b>' + esc(W('code', { by: d.by })) + '</b></p>' : '') +
+    (who.ve ? '<p style="margin:12px 0 0"><b>' + esc(W('verify')) + '</b></p>' : '') +
+    '<p style="margin:16px 0 0;color:#94a3b8;font-size:12px">' + esc(lasts) + ' ' + esc(W('copy')) + '<br><span style="word-break:break-all;color:#64748b">' + esc(link) + '</span></p>' +
     '</td></tr></table></div>';
   const blob = Utilities.newBlob(bytes, 'application/pdf', d.n);
-  const sent = GmailApp.createDraft(who.email, subject, plain, { htmlBody: html, attachments: [blob] }).send();
+  const sent = GmailApp.createDraft(who.email, subject, plain, mailOpts_(d, { htmlBody: html, attachments: [blob] })).send();
   d.m = sent.getId();
   d.sentAt = Date.now();
   logEv_(d, { e: reminder ? 'reminded' : 'sent', i: d.i, h: sha_(bytes) });
   textSigner_(d, link, reminder);
   return d.m;
+}
+
+/* ----- the words of the emails a signer gets, in their language (v16) ----- */
+const MAIL_WORDS = {
+  en: { please: 'Please sign: ', remind: 'Reminder: please sign: ', hello: 'Hello {n},', asks: 'asks you to sign:', waits: 'is still waiting for you to sign:',
+    button: 'Review and sign', plainSign: 'Sign it here (it opens in your browser, no account needed):',
+    how: 'It opens in your browser. No account or app needed. It takes you to each place you need to sign, and the signed copy goes back by itself. The PDF is attached so you can read it first. If you do not want to sign, you can decline there.',
+    code: 'You will need the access code {by} gave you to open it.', verify: 'To open it, you will confirm your email with a code we send to this address.',
+    once: 'This link is only for you and works once, for {days} days.', until: 'This link is only for you and works once, until {date}.',
+    copy: 'If the button does not open, copy this address into your browser:',
+    codeSubject: 'Your code: {c}', codeBody: 'Your code to open "{t}" from {by} is {c}. It works for 10 minutes. If you did not ask for it, you can ignore this email.',
+    cancelled: 'Cancelled: ', cancelBody: '{by} cancelled the request to sign "{t}". You do not need to do anything, and the link no longer works.',
+    passed: '{from} asked you to sign "{t}" in their place.' + ' ' },
+  es: { please: 'Firme por favor: ', remind: 'Recordatorio, firme por favor: ', hello: 'Hola {n}:', asks: 'le pide que firme:', waits: 'sigue esperando su firma en:',
+    button: 'Revisar y firmar', plainSign: 'Fírmelo aquí (se abre en su navegador, sin crear una cuenta):',
+    how: 'Se abre en su navegador. No necesita cuenta ni aplicación. Le lleva a cada lugar donde debe firmar, y la copia firmada se devuelve sola. El PDF va adjunto para que lo lea antes. Si no quiere firmar, allí puede rechazarlo.',
+    code: 'Necesitará el código de acceso que le dio {by} para abrirlo.', verify: 'Para abrirlo, confirmará su correo con un código que le enviaremos a esta dirección.',
+    once: 'Este enlace es solo para usted y sirve una vez, durante {days} días.', until: 'Este enlace es solo para usted y sirve una vez, hasta el {date}.',
+    copy: 'Si el botón no se abre, copie esta dirección en su navegador:',
+    codeSubject: 'Su código: {c}', codeBody: 'Su código para abrir "{t}" de {by} es {c}. Sirve durante 10 minutos. Si usted no lo pidió, puede ignorar este correo.',
+    cancelled: 'Cancelado: ', cancelBody: '{by} canceló la solicitud de firma de "{t}". No tiene que hacer nada y el enlace ya no funciona.',
+    passed: '{from} le pidió que firme "{t}" en su lugar.' + ' ' },
+  pt: { please: 'Por favor, assine: ', remind: 'Lembrete, por favor assine: ', hello: 'Olá {n},', asks: 'pede que você assine:', waits: 'ainda aguarda a sua assinatura em:',
+    button: 'Revisar e assinar', plainSign: 'Assine aqui (abre no seu navegador, sem criar conta):',
+    how: 'Abre no seu navegador. Não precisa de conta nem de aplicativo. Leva você a cada lugar onde deve assinar, e a cópia assinada volta sozinha. O PDF está anexado para você ler antes. Se não quiser assinar, pode recusar lá.',
+    code: 'Você precisará do código de acesso que {by} lhe deu para abrir.', verify: 'Para abrir, você confirmará o seu e-mail com um código que enviaremos para este endereço.',
+    once: 'Este link é só para você e funciona uma vez, por {days} dias.', until: 'Este link é só para você e funciona uma vez, até {date}.',
+    copy: 'Se o botão não abrir, copie este endereço no seu navegador:',
+    codeSubject: 'Seu código: {c}', codeBody: 'Seu código para abrir "{t}" de {by} é {c}. Funciona por 10 minutos. Se você não pediu, pode ignorar este e-mail.',
+    cancelled: 'Cancelado: ', cancelBody: '{by} cancelou o pedido de assinatura de "{t}". Você não precisa fazer nada e o link não funciona mais.',
+    passed: '{from} pediu que você assine "{t}" no lugar dele(a).' + ' ' }
+};
+function w_(d, k, v) {
+  const who = d.s && d.s[d.i];
+  const L = MAIL_WORDS[(who && who.ln) || d.ln] || MAIL_WORDS.en;
+  let s = L[k] != null ? L[k] : MAIL_WORDS.en[k];
+  Object.keys(v || {}).forEach(function (x) { s = s.split('{' + x + '}').join(String(v[x])); });
+  return s;
+}
+function dateWords_(d, ms) {
+  let tz = 'UTC';
+  try { tz = Session.getScriptTimeZone() || 'UTC'; } catch (e) { /* UTC */ }
+  const who = d.s && d.s[d.i];
+  return Utilities.formatDate(new Date(ms), tz, ((who && who.ln) || d.ln) && ((who && who.ln) || d.ln) !== 'en' ? 'dd/MM/yyyy' : 'MMM d, yyyy');
+}
+// The sender's look (v16): their logo over the email, their name as the sender, replies to the
+// address they chose. Set for every email in Settings (brand), or per request.
+function headerHtml_(d) {
+  const esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  if (d && d.lg) return '<tr><td style="background:#ffffff;padding:16px 22px;border-bottom:1px solid #e2e8f0"><img src="' + esc(d.lg) + '" alt="' + esc(d.by || '') + '" style="max-height:44px;max-width:220px;display:block"></td></tr>';
+  return '<tr><td style="background:#1d4ed8;padding:14px 22px;color:#ffffff;font-size:13px;font-weight:bold;letter-spacing:1px">QUICK SIGN</td></tr>';
+}
+function mailOpts_(d, extra) {
+  const o = Object.assign({}, extra || {});
+  if (d && d.rt) o.replyTo = d.rt;
+  if (d && d.by && !/@/.test(d.by)) o.name = d.by;
+  return o;
+}
+function brandOf_() {
+  const props = PropertiesService.getScriptProperties();
+  return { logo: props.getProperty('LOGO_URL') || '', replyTo: props.getProperty('REPLY_TO') || '' };
+}
+/** Settings: the logo and reply-to address every email uses unless a request says otherwise. */
+function brand_(body) {
+  const props = PropertiesService.getScriptProperties();
+  const logo = String(body.logo || '').trim(), rt = String(body.replyTo || '').trim();
+  if (logo && (!/^https:\/\/[^\s"<>]+$/.test(logo) || logo.length > 300)) throw new Error('The logo must be an https address of a picture');
+  if (rt && !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(rt)) throw new Error('The reply-to is not an email address');
+  if (logo) props.setProperty('LOGO_URL', logo); else props.deleteProperty('LOGO_URL');
+  if (rt) props.setProperty('REPLY_TO', rt); else props.deleteProperty('REPLY_TO');
+  return { brand: brandOf_() };
 }
 
 /* ----- text-message signing links, through BlueKeys (2026-12-26) ----- */
@@ -697,7 +904,7 @@ function currentPdf_(d) {
 function callback_(d, event, extra) {
   if (!d.cb || !d.cb.url) return;
   try {
-    const raw = JSON.stringify(Object.assign({ ref: d.ref, event: event, title: d.title, status: d.status, at: Date.now(), tag: d.cb.tag || '', test: !!d.t }, extra || {}));
+    const raw = JSON.stringify(Object.assign({ ref: d.ref, event: event, title: d.title, status: d.status, at: Date.now(), tag: d.cb.tag || '', test: !!d.t }, d.pub ? { publicLink: d.pub } : {}, extra || {}));
     const headers = {};
     if (d.cb.secret) {
       const t = Math.floor(Date.now() / 1000);
@@ -712,7 +919,7 @@ function hmacHex_(secret, text) {
 // Whose turn it is now, as a caller sees it: never the access code or its fingerprint.
 function turn_(d) {
   const who = d.s[d.i] || {};
-  return { signer: { key: who.key, name: who.name, email: who.email }, step: d.i + 1, of: d.s.length, link: signLink_(d), needsCode: !!who.ch };
+  return { signer: { key: who.key, name: who.name, email: who.email }, step: d.i + 1, of: d.s.length, link: signLink_(d), needsCode: !!who.ch, needsEmailCode: !!who.ve };
 }
 
 function ensureReminders_() {
@@ -742,7 +949,8 @@ function route_(body) {
     const owner = String(Session.getEffectiveUser().getEmail() || '');
     const cb = body.callback && /^https:\/\/[^\s]+$/.test(String(body.callback.url || '')) ?
       { url: String(body.callback.url).slice(0, 300), secret: String(body.callback.secret || '').slice(0, 200), tag: String(body.callback.tag || '').slice(0, 100) } : null;
-    const fields = fieldList_(body.fields, next.length);
+    const opts = requestOptions_(body);
+    const fields = fieldList_(body.fields, next.length, opts.g);
     const d = {
       ref: newKey_().slice(0, 24), o: body.id ? String(body.id) : '', base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200),
       title: f ? cleanTitle_(f.msg.getSubject()) : cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
@@ -750,6 +958,7 @@ function route_(body) {
       owner: owner, s: next, i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: cb, cc: copyList_(body.cc), t: body.test === true,
       fd: body.folder && body.folder.base ? { base: folderName_(body.folder.base), sub: body.folder.sub ? folderName_(body.folder.sub) : '', name: String(body.folder.name || '').replace(/[\\/]/g, '-').slice(0, 200) } : null
     };
+    applyOptions_(d, opts);
     const c = client_(body);
     logEv_(d, { e: 'started', ip: c.ip, ua: c.ua, from: f ? addressOf_(f.msg.getReplyTo() || f.msg.getFrom()) : '' });
     inPersonList_(body.inPerson).forEach(function (x) { logEv_(d, { e: 'inperson', nm: x.nm, ip: x.ip, ua: x.ua }); d.log[d.log.length - 1].at = x.at; });
@@ -772,9 +981,15 @@ function route_(body) {
 }
 
 // The record as a signer's page and the certificate need it: who, and when, never keys.
+function holderAt_(d, i, at) {
+  const x = d.s[i] || {};
+  const was = x.was || [];
+  for (let k = 0; k < was.length; k++) if (at <= was[k].at) return was[k];
+  return x;
+}
 function publicLog_(d) {
   return d.log.map(function (x) {
-    const who = x.i === undefined ? { name: d.by, email: d.owner } : d.s[x.i] || {};
+    const who = x.i === undefined ? { name: d.by, email: d.owner } : holderAt_(d, x.i, x.at);
     const copy = x.e === 'copied' || x.e === 'notcopied' || x.e === 'inperson';
     return { e: x.e, at: x.at, name: copy ? x.nm || '' : who.name || '', email: copy ? x.to || '' : who.email || '', ip: x.ip || '', ua: x.ua || '', h: x.h || '', reason: x.reason || '' };
   });
@@ -784,7 +999,12 @@ function publicLog_(d) {
 function signerGet_(key, p) {
   const d = docByKey_(key);
   // An access code first: nothing of the document is shown until it is right.
-  if (!checkCode_(d, p.code)) return { needCode: true, by: d.by, title: d.title, step: d.i + 1, of: d.s.length };
+  if (!checkCode_(d, p.code)) return { needCode: true, by: d.by, title: d.title, step: d.i + 1, of: d.s.length, lang: langOf_(d) };
+  // Then the email code (v16), sent by itself the first time the link is opened.
+  if (!verified_(d, p.vt)) {
+    const sent = sendCodeIfNone_(d);
+    return { needEmailCode: true, to: maskEmail_(d.s[d.i].email), sent: sent, by: d.by, title: d.title, step: d.i + 1, of: d.s.length, lang: langOf_(d) };
+  }
   const c = client_(p);
   if (!d.log.some(function (x) { return x.e === 'opened' && x.i === d.i; })) {
     logEv_(d, { e: 'opened', i: d.i, ip: c.ip, ua: c.ua });
@@ -802,6 +1022,12 @@ function signerGet_(key, p) {
     tz: (function () { try { return Session.getScriptTimeZone() || 'UTC'; } catch (e) { return 'UTC'; } })(), // the certificate page uses the email's time zone (v11)
     log: publicLog_(d),
     fields: loadFields_(d.ref),     // placed by position (v13)
+    groups: d.g || [],              // checkbox groups (v16)
+    redirect: d.rd ? { done: d.rd.d || '', declined: d.rd.x || '' } : null,
+    reassign: !!d.ra,
+    lang: langOf_(d),
+    now: Date.now(),                // for a signing date the device's clock cannot change
+    expires: d.exp || (d.sentAt + ROUTE_DAYS * 86400000),
     test: !!d.t,                    // a test document (v13)
     cons: true,                     // asks the signer to agree to sign electronically (v13)
     agreed: agreed ? agreed.at : 0,
@@ -839,6 +1065,12 @@ function authState_() {
   } catch (e) { return null; }
 }
 
+function holderAfter_(x, w) {
+  const was = x.was || [];
+  const k = was.indexOf(w);
+  const next = k >= 0 && k + 1 < was.length ? was[k + 1] : x;
+  return next.name + (next.email ? ' <' + next.email + '>' : '');
+}
 function certificate_(d, finalHash) {
   let tz = 'UTC';
   try { tz = Session.getScriptTimeZone() || 'UTC'; } catch (e) { /* UTC */ }
@@ -864,15 +1096,30 @@ function certificate_(d, finalHash) {
     parties.push({ role: 'Signed in person', name: e.nm || '', email: '', state: 'Signed', rows: [{ what: "Signed on the sender's phone", at: e.at, more: seen(e) }] });
   });
   d.s.forEach(function (x, i) {
-    const mine = log.filter(function (e) { return e.i === i; });
+    // Anyone who passed this turn on (v16) gets their own card, with what they did before.
+    let from = 0;
+    (x.was || []).forEach(function (w) {
+      const theirs = log.filter(function (e) { return e.i === i && e.at >= from && e.at <= w.at && e.e !== 'reassigned'; });
+      const pk = function (k) { const l = theirs.filter(function (e) { return e.e === k; }); return l.length ? l[0] : null; };
+      const rows = [];
+      const sent = pk('sent'), opened = pk('opened'), ver = pk('verified');
+      if (sent) rows.push({ what: 'Sent the link', at: sent.at, more: [] });
+      if (opened) rows.push({ what: 'Opened', at: opened.at, more: seen(opened) });
+      if (ver) rows.push({ what: 'Confirmed their email with a code', at: ver.at, more: seen(ver) });
+      rows.push({ what: 'Passed it to ' + (holderAfter_(x, w) || 'someone else'), at: w.at, more: w.reason ? ['"' + w.reason + '"'] : [] });
+      parties.push({ role: 'Signer ' + (i + 1) + ' (passed on)', name: w.name, email: w.email, state: 'Passed on', rows: rows });
+      from = w.at;
+    });
+    const mine = log.filter(function (e) { return e.i === i && e.at >= from && e.e !== 'reassigned'; });
     const pick = function (k, fromEnd) { const l = mine.filter(function (e) { return e.e === k; }); return l.length ? l[fromEnd ? l.length - 1 : 0] : null; };
-    const sent = pick('sent'), opened = pick('opened'), agreed = pick('consented'), signed = pick('signed', true), dec = pick('declined', true), up = pick('uploaded', true);
+    const sent = pick('sent'), opened = pick('opened'), verified = pick('verified'), agreed = pick('consented'), signed = pick('signed', true), dec = pick('declined', true), up = pick('uploaded', true);
     const rem = mine.filter(function (e) { return e.e === 'reminded'; });
     const text = last(function (e) { return e.i === i && (e.e === 'texted' || e.e === 'nottexted'); });
     const rows = [];
     if (sent) rows.push({ what: 'Sent the link', at: sent.at, more: text ? [text.e === 'texted' ? 'also texted' + (x.p ? ' to the number ending ' + x.p.slice(-4) : '') : 'not texted: ' + friendlyReason_(text.reason)] : [] });
     if (rem.length) rows.push({ what: 'Reminded', at: rem[rem.length - 1].at, more: rem.length > 1 ? [rem.length + ' times'] : [] });
     if (opened) rows.push({ what: 'Opened', at: opened.at, more: seen(opened) });
+    if (verified) rows.push({ what: 'Confirmed their email with a code', at: verified.at, more: seen(verified) });
     if (agreed) rows.push({ what: 'Agreed to sign electronically', at: agreed.at, more: seen(agreed) });
     if (up) rows.push({ what: 'Attached files', at: up.at, more: [up.reason || ''] });
     if (signed) rows.push({ what: 'Signed', at: signed.at, more: seen(signed) });
@@ -883,6 +1130,8 @@ function certificate_(d, finalHash) {
 
   const facts = [['Document', d.title], ['Status', status.word + (status.at ? ', ' + when(status.at) : '')], ['Reference', d.ref]];
   if (d.t) facts.push(['Test', 'A test document: not a real agreement.']);
+  if (d.pub) facts.push(['Started from', 'A public signing link: the first signer gave their own name and email, and confirmed the email with a code.']);
+  if (d.exp) facts.push(['Expires', when(d.exp)]);
   if (started) facts.splice(2, 0, ['Sent', when(started.at)]);
   const firstSent = first(function (e) { return e.e === 'sent' && e.h; });
   const prints = [];
@@ -962,11 +1211,12 @@ function certificate_(d, finalHash) {
 }
 
 /** An email body: a few words, then the certificate. */
-function certEmail_(intro, cert) {
-  const esc = function (v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+function certEmail_(intro, cert, d) {
+  const esc = function (v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
   return {
     plain: intro + '\n\n' + cert.text,
     html: '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">' +
+      (d && d.lg ? '<p style="margin:0 0 14px"><img src="' + esc(d.lg) + '" alt="' + esc(d.by || '') + '" style="max-height:44px;max-width:220px"></p>' : '') +
       '<p style="margin:0 0 16px">' + esc(intro).replace(/\n/g, '<br>') + '</p>' + cert.html + '</div>'
   };
 }
@@ -984,6 +1234,7 @@ function signerDone_(body) {
     const key = String(body.t || '');
     const d = docByKey_(key);
     if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    if (!verified_(d, body.vt)) throw new Error('Confirm your email with the code first');
     let bytes = pdfBytes_(body.pdf);
     const uploads = takeUploads_(d, body.files); // checked before the link is used up
     const props = PropertiesService.getScriptProperties();
@@ -1001,7 +1252,7 @@ function signerDone_(body) {
       saveDoc_(d);
       props.setProperty('K:' + d.key, d.ref);
       callback_(d, 'sent', turn_(d));
-      return { next: d.s[d.i].name, by: d.by, signed: who.name, ref: d.ref };
+      return { next: d.s[d.i].name, by: d.by, signed: who.name, ref: d.ref, redirect: d.rd && d.rd.d || '' };
     }
     d.status = 'done';
     // The seal goes on the finished file before it is hashed, filed or sent.
@@ -1020,7 +1271,7 @@ function signerDone_(body) {
     had[owner] = true;
     const ups = uploadBlobs_(d);
     const upNote = ups.length ? '\n\nFiles the signers attached: ' + ups.map(function (b) { return b.getName(); }).join(', ') + '.' : '';
-    const mine = certEmail_(FINAL_TEXT + upNote, cert);
+    const mine = certEmail_(FINAL_TEXT + upNote, cert, d);
     // Sent as a draft so the sent email is known (v14): fetch reads the finished copy from it
     // when a caller missed the completed callback. (reply() answers the original email.)
     if (d.o) {
@@ -1037,8 +1288,8 @@ function signerDone_(body) {
       if (had[a]) return;
       had[a] = true;
       try {
-        const m = certEmail_('Everyone has signed "' + d.title + '". Your copy is attached.', cert);
-        GmailApp.sendEmail(x.email, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, m.plain, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] });
+        const m = certEmail_('Everyone has signed "' + d.title + '". Your copy is attached.', cert, d);
+        GmailApp.sendEmail(x.email, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, m.plain, mailOpts_(d, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] }));
       } catch (e) { /* the finished copy is on the original email either way */ }
     });
     (d.cc || []).forEach(function (x) {
@@ -1046,14 +1297,14 @@ function signerDone_(body) {
       if (had[a]) return;
       had[a] = true;
       try {
-        const m = certEmail_('Hello ' + x.name + ',\n\nEveryone has signed "' + d.title + '". ' + d.by + ' asked for you to get a copy for your records; you do not need to sign anything. It is attached.', cert);
-        GmailApp.sendEmail(x.email, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, m.plain, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] });
+        const m = certEmail_('Hello ' + x.name + ',\n\nEveryone has signed "' + d.title + '". ' + d.by + ' asked for you to get a copy for your records; you do not need to sign anything. It is attached.', cert, d);
+        GmailApp.sendEmail(x.email, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, m.plain, mailOpts_(d, { htmlBody: m.html, attachments: [blob.copyBlob().setName(d.n)] }));
         logEv_(d, { e: 'copied', to: x.email, nm: x.name });
       } catch (e) { logEv_(d, { e: 'notcopied', to: x.email, nm: x.name, reason: String(e && e.message || e).slice(0, 120) }); }
     });
     if ((d.cc || []).length) saveDoc_(d);
     callback_(d, 'completed', { sha256: hDone, name: d.n, pdf: Utilities.base64Encode(bytes), record: publicLog_(d), certificate: certificate_(d, hDone).text });
-    return { done: true, by: d.by, signed: who.name, ref: d.ref };
+    return { done: true, by: d.by, signed: who.name, ref: d.ref, redirect: d.rd && d.rd.d || '' };
   } finally {
     lock.releaseLock();
   }
@@ -1087,6 +1338,7 @@ function signerConsent_(body) {
   try {
     const d = docByKey_(String(body.t || ''));
     if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    if (!verified_(d, body.vt)) throw new Error('Confirm your email with the code first');
     const had = d.log.filter(function (x) { return x.e === 'consented' && x.i === d.i; }).pop();
     if (had) return { at: had.at };
     const c = client_(body);
@@ -1100,6 +1352,131 @@ function signerConsent_(body) {
   }
 }
 
+/* ----- a one-time code by email before the document opens (v16; never by text: that costs) ----- */
+const CODE_MINUTES = 10, CODE_TRIES = 5, CODE_SENDS_PER_HOUR = 5;
+function langOf_(d) { const who = d.s && d.s[d.i]; return (who && who.ln) || d.ln || ''; }
+function maskEmail_(e) {
+  const m = String(e || '').match(/^([^@]*)@(.*)$/);
+  if (!m) return '';
+  return m[1].slice(0, Math.min(2, m[1].length)) + '***@' + m[2];
+}
+function tokenHash_(v) { return sha_(Utilities.newBlob(String(v)).getBytes()); }
+function verified_(d, vt) {
+  const who = d.s[d.i];
+  if (!who || !who.ve) return true;
+  return !!(vt && who.vh && tokenHash_(vt) === who.vh);
+}
+// Sends a code unless one is still good; answers whether one went now.
+function sendCodeIfNone_(d) {
+  const c = d.ec;
+  if (c && c.i === d.i && Date.now() - c.at < CODE_MINUTES * 60000 && (c.tries || 0) < CODE_TRIES) return false;
+  sendCode_(d);
+  return true;
+}
+function sendCode_(d) {
+  const who = d.s[d.i];
+  const now = Date.now();
+  // Counted per signer, so a signer who asked often never blocks the next one.
+  const win = who.cw && now - who.cw < 3600000 ? who.cw : now;
+  const n = win === who.cw ? (who.cn || 0) : 0;
+  if (n >= CODE_SENDS_PER_HOUR) throw new Error('Too many codes asked for. Try again in an hour');
+  const code = String(parseInt(newKey_().slice(0, 8), 16) % 1000000);
+  const six = ('000000' + code).slice(-6);
+  const salt = newKey_().slice(0, 16);
+  d.ec = { i: d.i, s: salt, h: codeHash_(salt, six), at: now, tries: 0 };
+  who.cw = win; who.cn = n + 1;
+  GmailApp.sendEmail(who.email, w_(d, 'codeSubject', { c: six }), w_(d, 'codeBody', { t: d.title, by: d.by, c: six }), mailOpts_(d));
+  logEv_(d, { e: 'codesent', i: d.i });
+  saveDoc_(d);
+}
+/** Send the code again (the signer asked). */
+function signerCode_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const d = docByKey_(String(body.t || ''));
+    if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    if (!d.s[d.i].ve) return { sent: false, to: '' };
+    sendCode_(d);
+    return { sent: true, to: maskEmail_(d.s[d.i].email) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+/** The code they got by email: right, and they get a key for this device (vt); five wrong tries
+ *  and they must ask for a new code. */
+function signerVerify_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const d = docByKey_(String(body.t || ''));
+    if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    const who = d.s[d.i];
+    if (!who.ve) return { vt: '' };
+    const c = d.ec;
+    if (!c || c.i !== d.i || Date.now() - c.at > CODE_MINUTES * 60000) throw new Error('That code has expired. Ask for a new one');
+    if ((c.tries || 0) >= CODE_TRIES) throw new Error('Too many wrong codes. Ask for a new one');
+    const typed = String(body.ecode || '').replace(/\D/g, '');
+    if (codeHash_(c.s, typed) !== c.h) {
+      c.tries = (c.tries || 0) + 1; saveDoc_(d);
+      throw new Error('That code is not right (' + Math.max(0, CODE_TRIES - c.tries) + ' tries left)');
+    }
+    const vt = newKey_();
+    who.vh = tokenHash_(vt);
+    delete d.ec;
+    const cl = client_(body);
+    logEv_(d, { e: 'verified', i: d.i, ip: cl.ip, ua: cl.ua });
+    saveDoc_(d);
+    callback_(d, 'verified', { signer: { key: who.key, name: who.name, email: who.email } });
+    return { vt: vt };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Someone else should sign in their place (v16), when the sender allowed it: the turn passes to
+ *  the person they name, who gets their own link (the old one stops working). Who passed it on,
+ *  to whom and why is in the record. An access code is not passed on. */
+function signerReassign_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const key = String(body.t || '');
+    const d = docByKey_(key);
+    if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    if (!verified_(d, body.vt)) throw new Error('Confirm your email with the code first');
+    if (!d.ra) throw new Error(d.by + ' did not allow passing this to someone else');
+    const email = String(body.email || '').trim();
+    if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Error('Not an email address: ' + email);
+    const name = String(body.name || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
+    if (!name) throw new Error('Their name is needed');
+    const old = d.s[d.i];
+    if (addressOf_(email) === addressOf_(old.email)) throw new Error('That is your own address');
+    if ((old.was || []).length >= 3) throw new Error('This has been passed on too many times. Ask ' + d.by + ' to send it again');
+    const reason = String(body.reason || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+    const cl = client_(body);
+    const props = PropertiesService.getScriptProperties();
+    props.deleteProperty('K:' + key);
+    const passed = { name: old.name, email: old.email, at: Date.now(), reason: reason };
+    const now = { key: old.key, name: name, email: email, was: (old.was || []).concat([passed]) };
+    if (old.ve) now.ve = 1;
+    if (old.ln) now.ln = old.ln;
+    if (old.ask) now.ask = old.ask;
+    d.s[d.i] = now;
+    delete d.ec; d.rem = 0;
+    logEv_(d, { e: 'reassigned', i: d.i, ip: cl.ip, ua: cl.ua, reason: (passed.name + ' <' + passed.email + '> to ' + name + ' <' + email + '>' + (reason ? ': ' + reason : '')).slice(0, 300) });
+    d.key = newKey_();
+    askSigner_(d, currentPdf_(d), false);
+    saveDoc_(d);
+    props.setProperty('K:' + d.key, d.ref);
+    callback_(d, 'reassigned', { from: { name: passed.name, email: passed.email }, to: { name: name, email: email }, reason: reason, step: d.i + 1, of: d.s.length });
+    callback_(d, 'sent', turn_(d));
+    return { to: maskEmail_(email), name: name, by: d.by };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** A signer will not sign: the sender is told, with their reason, and the link is used up. */
 function signerDecline_(body) {
   const lock = LockService.getScriptLock();
@@ -1108,6 +1485,7 @@ function signerDecline_(body) {
     const key = String(body.t || '');
     const d = docByKey_(key);
     if (!checkCode_(d, body.code)) throw new Error('This document needs its access code');
+    if (!verified_(d, body.vt)) throw new Error('Confirm your email with the code first');
     PropertiesService.getScriptProperties().deleteProperty('K:' + key);
     const who = d.s[d.i];
     const reason = String(body.reason || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 500);
@@ -1115,14 +1493,14 @@ function signerDecline_(body) {
     d.status = 'declined';
     logEv_(d, { e: 'declined', i: d.i, ip: c.ip, ua: c.ua, reason: reason });
     saveDoc_(d);
-    const m = certEmail_(who.name + ' <' + who.email + '> declined to sign "' + d.title + '"' + (reason ? ': "' + reason + '"' : '.'), certificate_(d, ''));
+    const m = certEmail_(who.name + ' <' + who.email + '> declined to sign "' + d.title + '"' + (reason ? ': "' + reason + '"' : '.'), certificate_(d, ''), d);
     if (d.o) {
       try { find_(d.o).msg.reply(m.plain, { htmlBody: m.html }); } catch (e) { GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, m.plain, { htmlBody: m.html }); }
     } else if (d.owner) {
       GmailApp.sendEmail(d.owner, 'Declined: ' + d.title, m.plain, { htmlBody: m.html });
     }
     callback_(d, 'declined', { signer: { name: who.name, email: who.email, key: who.key }, reason: reason });
-    return { declined: true, by: d.by };
+    return { declined: true, by: d.by, redirect: d.rd && d.rd.x || '' };
   } finally {
     lock.releaseLock();
   }
@@ -1142,7 +1520,7 @@ function void_(body) {
     logEv_(d, { e: 'void' });
     saveDoc_(d);
     try {
-      GmailApp.sendEmail(who.email, 'Cancelled: ' + d.title, d.by + ' cancelled the request to sign "' + d.title + '". You do not need to do anything, and the link no longer works.');
+      GmailApp.sendEmail(who.email, w_(d, 'cancelled') + d.title, w_(d, 'cancelBody', { by: d.by, t: d.title }), mailOpts_(d));
     } catch (e) { /* cancelled either way */ }
     callback_(d, 'void', {});
     return { status: 'void' };
@@ -1162,13 +1540,136 @@ function summary_(d) {
   const dec = d.log.filter(function (x) { return x.e === 'declined'; }).pop();
   return {
     ref: d.ref, title: d.title, status: d.status, step: d.i + 1, of: d.s.length, at: d.at, last: d.last,
-    signers: d.s.map(function (x, i) { return { key: x.key, name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened'), consented: at(i, 'consented'), texted: at(i, 'texted'), phone: x.p ? x.p.slice(-4) : '' }; }),
+    signers: d.s.map(function (x, i) { return { key: x.key, name: x.name, email: x.email, state: st(i), signed: at(i, 'signed'), opened: at(i, 'opened'), consented: at(i, 'consented'), verified: at(i, 'verified'), texted: at(i, 'texted'), phone: x.p ? x.p.slice(-4) : '', passedFrom: (x.was || []).map(function (w) { return { name: w.name, email: w.email, at: w.at, reason: w.reason || '' }; }) }; }),
     reason: dec ? dec.reason || '' : '', reminded: d.log.filter(function (x) { return x.e === 'reminded'; }).length,
     reminders: d.reminders !== false,
     cc: (d.cc || []).map(function (x) { return { name: x.name, email: x.email }; }),
     locked: !!d.locked,
-    test: !!d.t
+    test: !!d.t,
+    expires: d.exp || (d.status === 'out' ? d.sentAt + ROUTE_DAYS * 86400000 : 0),
+    publicLink: d.pub || ''
   };
+}
+
+/* ----- one public signing link (v16): anyone who opens it gets their own copy to sign ----- */
+// The first signer is whoever opens the link: they give their name and email, confirm the email
+// with a code, and sign their own copy; the signers after them (a landlord countersigning) are
+// fixed. Each copy is an ordinary request. The PDF is kept in an email to you. Limits keep a
+// stranger from making your Gmail send much: a number of copies a day, and one copy per address
+// every 6 hours.
+const PUBLIC_DAY_DEFAULT = 20, PUBLIC_DAY_MAX = 50;
+function publish_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    if (!Array.isArray(body.next) || !body.next.length || !body.next[0] || body.next[0].public !== true) throw new Error('next[0] must be { public: true }: the person who opens the link');
+    const first = body.next[0];
+    const rest = body.next.length > 1 ? signerList_(body.next.slice(1)).map(function (x, k) {
+      if (!body.next[k + 1].key) x.key = 'signer' + (k + 2);
+      return x;
+    }) : [];
+    const opts = requestOptions_(body);
+    const fields = fieldList_(body.fields, rest.length + 1, opts.g);
+    const bytes = pdfBytes_(body.pdf);
+    const owner = String(Session.getEffectiveUser().getEmail() || '');
+    const lim = body.perDay == null ? PUBLIC_DAY_DEFAULT : Number(body.perDay);
+    if (!(lim >= 1 && lim <= PUBLIC_DAY_MAX && Math.floor(lim) === lim)) throw new Error('perDay is a whole number from 1 to ' + PUBLIC_DAY_MAX);
+    const pid = newKey_().slice(0, 20);
+    const P = {
+      pid: pid, base: linkBase_(body.url), n: String(body.name || 'signed.pdf').slice(0, 200), title: cleanTitle_(String(body.title || '').replace(/\.pdf$/i, '')),
+      by: String(body.by || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80) || owner || 'Quick Sign', owner: owner,
+      pk: String(first.key || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) || 'signer1',
+      pask: String(first.ask || '').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 200), pln: first.lang && LANGS[first.lang] ? first.lang : '',
+      rest: rest, cc: copyList_(body.cc), t: body.test === true, o: opts, on: true, made: Date.now(), lim: lim, day: '', dn: 0, total: 0,
+      cb: body.callback && /^https:\/\/[^\s]+$/.test(String(body.callback.url || '')) ? { url: String(body.callback.url).slice(0, 300), secret: String(body.callback.secret || '').slice(0, 200), tag: String(body.callback.tag || '').slice(0, 100) } : null,
+      fd: body.folder && body.folder.base ? { base: folderName_(body.folder.base), sub: body.folder.sub ? folderName_(body.folder.sub) : '', name: String(body.folder.name || '').replace(/[\\/]/g, '-').slice(0, 200) } : null
+    };
+    const link = APP_URL + '#public=' + P.base + '~' + pid;
+    P.pm = GmailApp.createDraft(owner, 'Quick Sign public link: ' + P.title,
+      'Anyone who opens this link gets their own copy of "' + P.title + '" to sign:\n' + link + '\n\nUp to ' + lim + ' copies a day. Keep this email: the PDF attached is the one each copy starts from. Turn the link off in Quick Sign (or with unpublish).',
+      { attachments: [Utilities.newBlob(bytes, 'application/pdf', P.n)] }).send().getId();
+    const raw = JSON.stringify(P);
+    if (raw.length > 8800) throw new Error('Too much to keep for one public link: fewer signers after the first, or a shorter title');
+    PropertiesService.getScriptProperties().setProperty('P:' + pid, raw);
+    if (fields.length) {
+      const fr = JSON.stringify(fields);
+      if (fr.length > 8800) throw new Error('Too many fields to keep (' + fields.length + ')');
+      PropertiesService.getScriptProperties().setProperty('F:P' + pid, fr);
+    }
+    return { pid: pid, link: link, perDay: lim };
+  } finally {
+    lock.releaseLock();
+  }
+}
+function loadPublic_(pid) {
+  if (!/^[a-f0-9]{20}$/.test(String(pid || ''))) throw new Error('This link is not valid');
+  const raw = PropertiesService.getScriptProperties().getProperty('P:' + pid);
+  if (!raw) throw new Error('This link is not valid');
+  return JSON.parse(raw);
+}
+function publicGet_(pid) {
+  const P = loadPublic_(pid);
+  if (!P.on) throw new Error(P.by + ' turned this link off');
+  return { title: P.title, by: P.by, lang: P.pln || (P.o && P.o.ln) || '', test: !!P.t };
+}
+/** Someone opened the link and gave their name and email: their own copy, sent to them, with
+ *  their email to confirm by code before it opens. */
+function publicStart_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const P = loadPublic_(body.p);
+    if (!P.on) throw new Error(P.by + ' turned this link off');
+    const name = String(body.name || '').replace(/[\r\n<>"]/g, ' ').trim().slice(0, 80);
+    const email = String(body.email || '').trim();
+    if (!name) throw new Error('Your name is needed');
+    if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Error('That is not an email address');
+    const cache = CacheService.getScriptCache();
+    const onceKey = 'pub:' + P.pid + ':' + addressOf_(email);
+    if (cache.get(onceKey)) throw new Error('A copy was sent to this address in the last few hours. Look for the email from ' + P.by);
+    const today = Utilities.formatDate(new Date(), 'UTC', 'yyyy-MM-dd');
+    if (P.day !== today) { P.day = today; P.dn = 0; }
+    if (P.dn >= P.lim) throw new Error('This link has reached its limit for today. Try again tomorrow');
+    forgetOld_();
+    const msg = GmailApp.getMessageById(P.pm);
+    const att = msg && pdfs_(msg)[0];
+    if (!att) throw new Error('The document for this link is no longer available');
+    const bytes = att.getBytes();
+    const first = { key: P.pk, name: name, email: email, ve: 1 };
+    if (P.pask) first.ask = P.pask;
+    if (P.pln) first.ln = P.pln;
+    const d = {
+      ref: newKey_().slice(0, 24), o: '', base: P.base, n: P.n, title: P.title, by: P.by, owner: P.owner,
+      s: [first].concat(JSON.parse(JSON.stringify(P.rest || []))), i: 0, status: 'out', at: Date.now(), rem: 0, log: [], cb: P.cb, cc: P.cc || [], t: !!P.t, fd: P.fd, pub: P.pid
+    };
+    applyOptions_(d, P.o || {});
+    const c = client_(body);
+    logEv_(d, { e: 'started', ip: c.ip, ua: c.ua, from: 'public link' });
+    d.key = newKey_();
+    const fr = PropertiesService.getScriptProperties().getProperty('F:P' + P.pid);
+    if (fr) PropertiesService.getScriptProperties().setProperty('F:' + d.ref, fr);
+    askSigner_(d, bytes, false);
+    d.reminders = ensureReminders_();
+    saveDoc_(d);
+    PropertiesService.getScriptProperties().setProperty('K:' + d.key, d.ref);
+    P.dn += 1; P.total = (P.total || 0) + 1;
+    PropertiesService.getScriptProperties().setProperty('P:' + P.pid, JSON.stringify(P));
+    cache.put(onceKey, '1', 21600);
+    callback_(d, 'sent', turn_(d));
+    return { key: d.key, base: d.base, to: maskEmail_(email) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+function unpublish_(body) {
+  const P = loadPublic_(body.pid);
+  P.on = false;
+  PropertiesService.getScriptProperties().setProperty('P:' + P.pid, JSON.stringify(P));
+  return { pid: P.pid, on: false };
+}
+function publicStatus_(body) {
+  const pids = Array.isArray(body.pids) ? body.pids.slice(0, 50) : [];
+  return { links: pids.map(function (p) { try { const P = loadPublic_(p); return { pid: P.pid, title: P.title, on: !!P.on, total: P.total || 0, today: P.day === Utilities.formatDate(new Date(), 'UTC', 'yyyy-MM-dd') ? P.dn : 0, perDay: P.lim, made: P.made }; } catch (e) { return { pid: p, gone: true }; } }) };
 }
 
 /** The link of the signer whose turn it is now (v13), e.g. for a "Sign your lease" button in

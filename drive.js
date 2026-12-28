@@ -335,7 +335,7 @@
 
   // ---------- Settings ----------
   let editingFolder = false, busyNow = '', lastError = '', wantScript = false;
-  function openSettings() { editingFolder = false; lastError = ''; wantScript = false; textChecked = false; QS.show('settings'); render(); }
+  function openSettings() { editingFolder = false; lastError = ''; wantScript = false; textChecked = false; brandAsked = false; pubAsked = false; QS.show('settings'); render(); }
   $('settingsBtn').onclick = openSettings;
   $('settingsBack').onclick = () => QS.show('home');
 
@@ -892,12 +892,64 @@
     return c;
   }
 
+  // Public signing links made on this phone (v16): copy one again, see how many copies were
+  // made, turn one off. The script keeps the link itself; this list is only this phone's.
+  let pubStatus = null, pubAsked = false;
+  function publicCard() {
+    const cfg = QS.getInbox();
+    const links = QS.readJSON('qs.publicLinks') || [];
+    if (!cfg || cfg.method === 'google' || !links.length) return null;
+    const c = card('Public links', p('Links anyone can open to get their own copy to sign. Each copy comes to you signed, like any request.'));
+    c.dataset.publicCard = '1';
+    if (!pubAsked) {
+      pubAsked = true;
+      QS.apiPost({ action: 'pstatus', pids: links.map((x) => x.pid) }).then((j) => { pubStatus = {}; (j.links || []).forEach((x) => { pubStatus[x.pid] = x; }); render(); }).catch(() => { pubStatus = {}; render(); });
+    }
+    links.forEach((x) => {
+      const st = pubStatus && pubStatus[x.pid];
+      const row = el('div', 'pub-row');
+      row.append(el('p', 'set-text', x.title), p(st ? (st.gone ? 'No longer on your script.' : `${st.on ? 'On' : 'Off'} · ${st.total} cop${st.total === 1 ? 'y' : 'ies'} so far · up to ${st.perDay} a day`) : 'Checking…', 'set-text muted'));
+      const acts = el('div', 'assist-acts');
+      acts.append(btn('Copy', () => copy(x.link, 'Copied'), ''));
+      if (st && st.on) acts.append(btn('Turn off', async () => {
+        if (!confirm('Turn off this link? Nobody new can use it. Copies already sent still work.')) return;
+        try { await QS.apiPost({ action: 'unpublish', pid: x.pid }); pubAsked = false; pubStatus = null; render(); toast('Turned off'); } catch (e) { toast('Could not turn it off: ' + e.message, 6000); }
+      }, 'ghost'));
+      row.append(acts); c.append(row);
+    });
+    return c;
+  }
+  // The logo and reply-to on the emails your script sends (v16). Kept on the script, so they
+  // apply to every request, from Quick Sign or BlueKeys, unless a request names its own.
+  let brandInfo = null, brandAsked = false;
+  function brandCard() {
+    const cfg = QS.getInbox();
+    if (!cfg || cfg.method === 'google') return null;
+    if (!brandAsked) {
+      brandAsked = true;
+      QS.api('ping').then((j) => { brandInfo = j.brand || { logo: '', replyTo: '', old: true }; render(); }).catch(() => { brandInfo = { logo: '', replyTo: '', old: true }; render(); });
+    }
+    const c = card('Logo and reply-to on your emails',
+      p('Your logo goes at the top of every signing email in place of the Quick Sign bar, and replies go to the address you choose. Leave a box empty for the usual.'));
+    c.dataset.brandCard = '1';
+    if (brandInfo && brandInfo.old) { c.append(p('Your Gmail script needs the latest version for this: Settings → Gmail Inbox shows how.', 'set-text err')); return c; }
+    const mk = (id, ph, v) => { const i = el('input', 'set-input'); i.id = id; i.placeholder = ph; i.value = v || ''; i.autocomplete = 'off'; i.setAttribute('aria-label', ph); return i; };
+    const logo = mk('brandLogo', 'Logo picture address (https://…)', brandInfo && brandInfo.logo);
+    const rt = mk('brandReplyTo', 'Reply-to email address', brandInfo && brandInfo.replyTo);
+    rt.type = 'email';
+    c.append(logo, rt, btn('Save', async () => {
+      try { const j = await QS.apiPost({ action: 'brand', logo: logo.value.trim(), replyTo: rt.value.trim() }); brandInfo = j.brand; render(); toast('Saved'); }
+      catch (e) { toast('Not saved: ' + e.message, 7000); }
+    }, 'primary wide'));
+    return c;
+  }
+
   function render() {
     const body = $('settingsBody');
     if (!body) return;
     body.innerHTML = '';
     const text = textCard(); // asks the script once, which also says whether Google's OK is missing
-    body.append(...[permCard(), updatesCard(), driveCard(), inboxCard(), text, sealCard(), testCard(), assistantCard(), shareCard()].filter(Boolean));
+    body.append(...[permCard(), updatesCard(), driveCard(), inboxCard(), text, sealCard(), brandCard(), publicCard(), testCard(), assistantCard(), shareCard()].filter(Boolean));
   }
 
   QS.hooks.openSettings = openSettings;
