@@ -95,7 +95,7 @@ const MAX_THREADS = 40;
 const REPLY_TEXT = 'Signed and completed in Quick Sign. The signed copy is attached.';
 const DRIVE_FOLDER = 'Quick Sign';
 const MAX_SAVE_BYTES = 35 * 1024 * 1024;
-const VERSION = 13;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28)
+const VERSION = 14;                // what ping reports: 3 = other signers, 4 = signing record, decline, cancel, status, reminders, 5 = finished copy filed in Drive by property, 6 = signing links texted through BlueKeys, 7 = tamper seal, 8 = copies and access codes, 9 = in-person signing in the record, 10 = signer uploads (2026-12-26), 11 = certificate of completion, permission check (2026-12-27), 12 = updates itself, test document, clearer signing email (2026-12-28), 13 = BlueKeys parity: fields by position, link, consent to e-sign, test flag, signed callbacks (2026-12-28), 14 = fetch the finished copy (2026-12-28)
 const ROUTE_DAYS = 30;             // a signing link works this long
 const MAX_SIGNERS = 10;
 const MAX_SIGN_BYTES = 25 * 1024 * 1024;
@@ -184,6 +184,7 @@ function doPost(e) {
     if (body.action === 'void') return json_(Object.assign({ ok: true }, void_(body)));
     if (body.action === 'remind') return json_(Object.assign({ ok: true }, remind_(body)));
     if (body.action === 'link') return json_(Object.assign({ ok: true }, link_(body)));
+    if (body.action === 'fetch') return json_(Object.assign({ ok: true }, fetch_(body)));
     if (body.action === 'save') return json_(Object.assign({ ok: true }, save_(body)));
     if (body.action === 'textlink') return json_(Object.assign({ ok: true }, textLink_(body)));
     if (body.action === 'update') { ensureUpdater_(); return json_({ ok: true, upd: update_({ url: body.url, force: body.force === true }) }); }
@@ -1020,14 +1021,17 @@ function signerDone_(body) {
     const ups = uploadBlobs_(d);
     const upNote = ups.length ? '\n\nFiles the signers attached: ' + ups.map(function (b) { return b.getName(); }).join(', ') + '.' : '';
     const mine = certEmail_(FINAL_TEXT + upNote, cert);
+    // Sent as a draft so the sent email is known (v14): fetch reads the finished copy from it
+    // when a caller missed the completed callback. (reply() answers the original email.)
     if (d.o) {
       const f = find_(d.o);
-      f.msg.reply(mine.plain, { htmlBody: mine.html, attachments: [blob].concat(ups) });
+      d.fm = f.msg.createDraftReply(mine.plain, { htmlBody: mine.html, attachments: [blob].concat(ups) }).send().getId();
       f.msg.getThread().addLabel(doneLabel_());
       had[addressOf_(f.msg.getReplyTo() || f.msg.getFrom())] = true;
     } else if (owner) {
-      GmailApp.sendEmail(owner, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, mine.plain, { htmlBody: mine.html, attachments: [blob.copyBlob().setName(d.n)].concat(ups) });
+      d.fm = GmailApp.createDraft(owner, (d.t ? 'TEST: ' : '') + 'Signed: ' + d.title, mine.plain, { htmlBody: mine.html, attachments: [blob.copyBlob().setName(d.n)].concat(ups) }).send().getId();
     }
+    saveDoc_(d);
     d.s.forEach(function (x) {
       const a = addressOf_(x.email);
       if (had[a]) return;
@@ -1064,7 +1068,8 @@ function fileFinal_(d, bytes) {
     const f = d.fd.sub ? subFolder_(base, d.fd.sub) : base;
     let name = d.fd.name || d.n;
     if (!/\.pdf$/i.test(name)) name += '.pdf';
-    f.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+    const file = f.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+    try { d.fid = file.getId(); } catch (e) { /* the email has it too */ }
     const path = base.getName() + (d.fd.sub ? '/' + f.getName() : '') + '/' + name;
     logEv_(d, { e: 'filed', path: path });
     return path;
@@ -1173,6 +1178,40 @@ function link_(body) {
   if (d.status !== 'out') return { status: d.status };
   if (d.locked) return Object.assign({ status: 'out', locked: true }, turn_(d));
   return Object.assign({ status: 'out' }, turn_(d));
+}
+
+/** The finished copy again (v14), for a caller that missed the completed callback: read from
+ *  the email it went out in (or its Drive copy, or the original thread), and given back only if
+ *  it is the very file that was finished (its SHA-256 matches the one recorded then). While the
+ *  record exists: 60 days after it finished. */
+function fetch_(body) {
+  const d = loadDoc_(body.ref);
+  if (d.status !== 'done') return { status: d.status, test: !!d.t };
+  const done = d.log.filter(function (x) { return x.e === 'completed'; }).pop();
+  const want = done && done.h;
+  // Each place to look; the Drive copy may carry its own file name, the emails carry d.n.
+  const tries = [];
+  if (d.fm) tries.push({ get: function () { const m = GmailApp.getMessageById(d.fm); return m ? m.getAttachments() : []; } });
+  if (d.fid) tries.push({ anyName: true, get: function () { return [DriveApp.getFileById(d.fid).getBlob()]; } });
+  if (d.o) tries.push({ get: function () { return [].concat.apply([], find_(d.o).msg.getThread().getMessages().reverse().map(function (m) { return m.getAttachments(); })); } });
+  // A request finished before v14 kept no email id: its copy to you, by subject.
+  tries.push({ get: function () {
+    const q = 'subject:"Signed: ' + String(d.title || '').replace(/["\\]/g, ' ') + '" has:attachment newer_than:70d';
+    return [].concat.apply([], GmailApp.search(q, 0, 10).map(function (t) { return [].concat.apply([], t.getMessages().map(function (m) { return m.getAttachments(); })); }));
+  } });
+  for (let i = 0; i < tries.length; i++) {
+    let atts = [];
+    try { atts = tries[i].get() || []; } catch (e) { atts = []; }
+    for (let j = 0; j < atts.length; j++) {
+      const a = atts[j];
+      if (!tries[i].anyName && String(a.getName() || '') !== d.n) continue;
+      const bytes = a.getBytes();
+      const h = sha_(bytes);
+      if (want && h !== want) continue;
+      return { status: 'done', name: d.n, sha256: h, pdf: Utilities.base64Encode(bytes), certificate: certificate_(d, h).text, test: !!d.t };
+    }
+  }
+  throw new Error('The finished copy was not found: the email it went out in may have been deleted');
 }
 
 /** Where your documents out for signing stand. */
