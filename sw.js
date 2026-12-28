@@ -1,14 +1,15 @@
 // Service worker: offline cache + receives PDFs from the Android Share menu.
 // The text reader (vendor/tesseract, ~11 MB) is not precached: it is saved the first
 // time it is used (network first, cached below), then works offline.
-const VERSION = 'v40';
+const VERSION = 'v41';
 const APP_CACHE = 'quicksign-app-' + VERSION;
 const SHARE_CACHE = 'quicksign-shared';
 const SHELL = [
   './', './index.html', './app.js', './tools.js', './gmail.js', './drive.js', './style.css', './manifest.json',
   './vendor/pdf.min.js', './vendor/pdf.worker.min.js', './vendor/pdf-lib.min.js',
   './vendor/qpdf/qpdf.js', './vendor/qpdf/qpdf.wasm',
-  './icons/icon-192.png', './icons/icon-512.png'
+  './icons/icon-192.png', './icons/icon-512.png',
+  './fonts/DancingScript.woff2', './fonts/GreatVibes.woff2', './fonts/HomemadeApple.woff2', './fonts/Caveat.woff2', './fonts/Sacramento.woff2'
 ];
 
 // The share reports to the BlueKeys error log (2026-12-08) were turned off 2026-12-26:

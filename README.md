@@ -7,6 +7,7 @@ It's an installable web app (PWA). No server, no account: everything runs on the
 ## Features
 - **Share to app**: shows up in the Android Share menu for PDFs once installed
 - **Saved signatures**: keep several (e.g. Michael, Remi, Initials). Redraw, rename or delete any of them. Upload a photo instead of drawing and the paper background is removed
+- **Type it**: instead of drawing, type your name (it is filled in for you; on a signing link it is the signer's name, and initials for an initials field) and pick one of five handwriting styles. The fonts are free and open-license and come with the app: see [fonts/README.md](fonts/README.md)
 - **Sign / Text / Date**: drag to move, blue handle to resize, red × to delete, ✎ or tap again to edit text
 - **Guided signing**: a PDF with form fields named `sig_*`, `init_*` or `date_*` opens on the first one; each tap fills one (your signature, your initials, today's date) and scrolls to the next until all are done. See [docs/GUIDED_SIGNING.md](docs/GUIDED_SIGNING.md) for the field names and how to send a PDF to the Inbox
 - **Draw**: write or draw freehand on any page in black, blue or red, with thin, medium or thick lines, plus Undo

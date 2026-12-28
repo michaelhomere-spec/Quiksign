@@ -487,10 +487,86 @@
     padDirty = false;
   }
   const padPt = (e) => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; };
-  pad.addEventListener('pointerdown', (e) => { drawing = true; pad.setPointerCapture(e.pointerId); const [x, y] = padPt(e); padCtx.beginPath(); padCtx.moveTo(x, y); padCtx.lineTo(x + 0.1, y + 0.1); padCtx.stroke(); padDirty = true; });
+  pad.addEventListener('pointerdown', (e) => { if (padMode === 'type') return; drawing = true; pad.setPointerCapture(e.pointerId); const [x, y] = padPt(e); padCtx.beginPath(); padCtx.moveTo(x, y); padCtx.lineTo(x + 0.1, y + 0.1); padCtx.stroke(); padDirty = true; });
   pad.addEventListener('pointermove', (e) => { if (!drawing) return; const [x, y] = padPt(e); padCtx.lineTo(x, y); padCtx.stroke(); });
   const endDraw = () => { drawing = false; };
   pad.addEventListener('pointerup', endDraw); pad.addEventListener('pointercancel', endDraw);
+
+  // Type it (2026-12-28, his words: "the option to pick from different fonts for your name
+  // pre-filled signature like DocuSign"): the name is filled in (the signer's own on a signing
+  // link or in person, yours otherwise; initials for an initials field), and each style is
+  // drawn into the same box as a picture, so saving, placing and signing work exactly as for a
+  // drawn one. Free fonts, served from this site (fonts/README.md).
+  const SIG_FONTS = [
+    { id: 'dancing', family: 'QS Dancing Script', weight: 600, scale: 1 },
+    { id: 'vibes', family: 'QS Great Vibes', weight: 400, scale: 1.15 },
+    { id: 'apple', family: 'QS Homemade Apple', weight: 400, scale: 0.75 },
+    { id: 'caveat', family: 'QS Caveat', weight: 500, scale: 1.1 },
+    { id: 'sacramento', family: 'QS Sacramento', weight: 400, scale: 1.2 }
+  ];
+  let padMode = 'draw', typeFont = readJSON('qs.typeFont') || SIG_FONTS[0].id, typeSeq = 0;
+  const initialsOf = (name) => { const w = String(name || '').trim().split(/\s+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[w.length - 1][0] : (w[0] || '').slice(0, 1)).toUpperCase(); };
+  function typedDefault() {
+    const who = inPerson ? inPerson.name : docSign ? docSign.name : (readJSON('qs.myName', '') || '');
+    return padKind === 'initials' ? initialsOf(who) : String(who || '').trim();
+  }
+  const fontOf = (id) => SIG_FONTS.find((f) => f.id === id) || SIG_FONTS[0];
+  const fontCss = (f, size) => `${f.weight} ${size}px "${f.family}"`;
+  function renderTypeFonts() {
+    const box = $('typeFonts'); box.innerHTML = '';
+    const text = $('typeName').value.trim() || (padKind === 'initials' ? 'AB' : 'Your name');
+    SIG_FONTS.forEach((f) => {
+      const b = el('button', 'type-font' + (f.id === typeFont ? ' on' : ''));
+      b.type = 'button'; b.dataset.font = f.id; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(f.id === typeFont));
+      b.setAttribute('aria-label', 'Style ' + f.family.replace(/^QS /, ''));
+      b.style.fontFamily = `"${f.family}", cursive`; b.style.fontWeight = String(f.weight);
+      b.textContent = text;
+      b.onclick = () => { typeFont = f.id; writeJSON('qs.typeFont', f.id); renderTypeFonts(); drawTyped(); };
+      box.append(b);
+    });
+    fitChips();
+    // The fonts arrive over the network the first time: fit again once they are in.
+    Promise.all(SIG_FONTS.map((f) => document.fonts.load(fontCss(f, 24), text).catch(() => null))).then(fitChips);
+  }
+  // Each sample shrinks until it fits its button (some styles run much wider than others).
+  function fitChips() {
+    $('typeFonts').querySelectorAll('.type-font').forEach((b) => {
+      let size = Math.round(24 * fontOf(b.dataset.font).scale); b.style.fontSize = size + 'px';
+      while (size > 12 && b.scrollWidth > b.clientWidth) { size -= 1; b.style.fontSize = size + 'px'; }
+    });
+  }
+  async function drawTyped() {
+    const seq = ++typeSeq;
+    const f = fontOf(typeFont), text = $('typeName').value.trim();
+    try { await document.fonts.load(fontCss(f, 40), text || 'A'); } catch (e) { /* drawn in the fallback below */ }
+    if (seq !== typeSeq || padMode !== 'type') return;
+    setupPad();
+    if (!text) return;
+    let size = pad.height * 0.48 * f.scale;
+    padCtx.fillStyle = '#111'; padCtx.textAlign = 'center'; padCtx.textBaseline = 'middle';
+    padCtx.font = fontCss(f, size) + ', cursive';
+    const w = padCtx.measureText(text).width, max = pad.width * 0.9;
+    if (w > max) { size = size * max / w; padCtx.font = fontCss(f, size) + ', cursive'; }
+    padCtx.fillText(text, pad.width / 2, pad.height / 2);
+    padDirty = true;
+  }
+  function setPadMode(mode) {
+    padMode = mode === 'type' ? 'type' : 'draw';
+    writeJSON('qs.padMode', padMode);
+    [['padModeDraw', 'draw'], ['padModeType', 'type']].forEach(([id, m]) => { $(id).classList.toggle('on', padMode === m); $(id).setAttribute('aria-selected', String(padMode === m)); });
+    $('typePanel').hidden = padMode !== 'type';
+    $('padUpload').hidden = padMode === 'type';
+    $('padClear').hidden = padMode === 'type';
+    $('padHint').textContent = padMode === 'type' ? (padKind === 'initials' ? 'Your initials, in the style you pick' : 'Your name, in the style you pick') : 'Sign with your finger in the box';
+    setupPad();
+    if (padMode === 'type') {
+      if (!$('typeName').value.trim()) $('typeName').value = typedDefault();
+      renderTypeFonts(); drawTyped();
+    }
+  }
+  $('padModeDraw').onclick = () => setPadMode('draw');
+  $('padModeType').onclick = () => setPadMode('type');
+  $('typeName').oninput = () => { renderTypeFonts(); drawTyped(); };
 
   // kind 'initials': the pad draws initials for a guided init_ field (saved with kind).
   let padKind = null;
@@ -501,7 +577,10 @@
     $('padTitle').textContent = s ? 'Redraw signature' : kind === 'initials' ? 'Draw your initials' : 'New signature';
     $('sigName').value = s ? s.name : kind === 'initials' ? 'Initials' : '';
     if (returnTo === 'editor') editorScroll = window.scrollY;
-    show('sigScreen'); setupPad();
+    show('sigScreen');
+    $('typeName').value = '';
+    // Redrawing a saved signature starts on Draw; otherwise the way you made the last one.
+    setPadMode(s ? 'draw' : (readJSON('qs.padMode') || 'draw'));
   }
   function leavePad() {
     refreshSigLists();
